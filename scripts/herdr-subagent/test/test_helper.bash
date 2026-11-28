@@ -144,8 +144,12 @@ hc_task_text() {
 	cat "$HC_LOG/arg.$(cat "$HC_LOG/argc")"
 }
 
-# The text start sends for the implementer role: the shipped rules, a blank
+# The text start sends for role $1 and task $2: the shipped rules, a blank
 # line, a Task: heading and the task.
+rules_text() {
+	printf '%s\n\nTask:\n%s' "$(cat "$BATS_TEST_DIRNAME/../rules/$1.md")" "$2"
+}
+
 implementer_text() {
-	printf '%s\n\nTask:\n%s' "$(cat "$BATS_TEST_DIRNAME/../rules/implementer.md")" "$1"
+	rules_text implementer "$1"
 }

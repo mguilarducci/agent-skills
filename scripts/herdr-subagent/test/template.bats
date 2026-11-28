@@ -30,8 +30,7 @@ setup() {
 	run --separate-stderr "$SCRIPT" start --template implementation-orchestrator-claude --branch b <<<"Spec issue #84"
 	[ "$status" -eq 0 ]
 	[ "$(hc_template)" = "implementation-orchestrator-claude" ]
-	rules="$(cat "$BATS_TEST_DIRNAME/../rules/implementation-orchestrator.md")"
-	[ "$(hc_task_text)" = "$(printf '%s\n\nTask:\n%s' "$rules" "Spec issue #84")" ]
+	[ "$(hc_task_text)" = "$(rules_text implementation-orchestrator "Spec issue #84")" ]
 }
 
 @test "a role with no rules file sends only the task" {
@@ -134,8 +133,9 @@ setup() {
 
 @test "the shipped templates are frontmatter only, and pre-allow hc" {
 	dir="$BATS_TEST_DIRNAME/../templates"
-	[ "$(cd "$dir" && printf '%s\n' *.md)" = "$(printf '%s\n' implementation-orchestrator-claude.md implementer-claude.md implementer-codex.md)" ]
-	for name in implementation-orchestrator-claude implementer-claude implementer-codex; do
+	shipped=(implementation-orchestrator-claude implementer-claude implementer-codex)
+	[ "$(cd "$dir" && printf '%s\n' *.md)" = "$(printf '%s.md\n' "${shipped[@]}")" ]
+	for name in "${shipped[@]}"; do
 		f="$dir/$name.md"
 		[ "$(sed -n 1p "$f")" = "---" ]
 		grep -qx "name: $name" "$f"
@@ -151,10 +151,11 @@ setup() {
 	[[ "$cmd" == *"'Bash(hc label:*)'"* ]] || false
 	# The orchestrator runs herdr-implement-spec in the background, so it
 	# pre-allows hc and herdr-subagent as a whole, and the tools the skill uses.
+	# --add-dir .. lets it cd into its sibling worktrees under .worktrees/.
 	cmd="$(sed -n 's/^command: //p' "$dir/implementation-orchestrator-claude.md")"
-	[[ "$cmd" == "claude "* ]] || false
+	[[ "$cmd" == "claude --add-dir .. "* ]] || false
 	for tool in "'Bash(hc:*)'" "'Bash(herdr-subagent:*)'" "'Bash(git:*)'" "'Bash(gh:*)'" \
-		"'Skill'" "'Agent'"; do
+		"'Skill'" "'Agent'" "'Read'" "'Edit'" "'Write'"; do
 		[[ "$cmd" == *"$tool"* ]] || false
 	done
 	# Codex has no command-line allow rule: hc needs its socket, which the
@@ -177,7 +178,8 @@ setup() {
 @test "the shipped implementation-orchestrator rules run herdr-implement-spec and may start agents" {
 	f="$BATS_TEST_DIRNAME/../rules/implementation-orchestrator.md"
 	[ "$(sed -n 1p "$f")" != "---" ]
-	for rule in "herdr-implement-spec" "when you are done" "or stuck" "subagent.pr"; do
+	for rule in "herdr-implement-spec" "when you are done or stuck" "subagent.pr" \
+		"git -C" "never \`cd <path> && git"; do
 		grep -q "$rule" "$f"
 	done
 	run ! grep -q "Do not start other agents" "$f"

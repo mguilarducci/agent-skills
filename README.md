@@ -68,8 +68,9 @@ herdr-subagent close feat/login   # once the PR is merged
   it runs `herdr-implement-spec` for the spec issue the task names, dispatches
   its own Herdr subagents and reports the PR to its parent. It pre-allows
   `git`, `gh`, `hc`, `herdr-subagent` and the Skill, Agent, Read, Edit and
-  Write tools; add your repo's test command to your copy, or it blocks on
-  that prompt:
+  Write tools, and adds `..` (the other worktrees under `.worktrees/`) as a
+  working directory, so it can `cd` into its Herdr subagents' worktrees. Add
+  your repo's test command to your copy, or it blocks on that prompt:
 
   ```sh
   herdr-subagent start --template implementation-orchestrator-claude \
