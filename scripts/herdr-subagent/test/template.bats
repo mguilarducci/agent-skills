@@ -125,8 +125,8 @@ setup() {
 
 @test "the shipped templates are frontmatter only, and pre-allow hc" {
 	dir="$BATS_TEST_DIRNAME/../templates"
-	[ "$(cd "$dir" && printf '%s\n' *.md)" = "$(printf '%s\n' implementer-claude.md implementer-codex.md)" ]
-	for name in implementer-claude implementer-codex; do
+	[ "$(cd "$dir" && printf '%s\n' *.md)" = "$(printf '%s\n' implementer-claude.md implementer-codex.md watcher-claude.md)" ]
+	for name in implementer-claude implementer-codex watcher-claude; do
 		f="$dir/$name.md"
 		[ "$(sed -n 1p "$f")" = "---" ]
 		grep -qx "name: $name" "$f"
@@ -175,5 +175,41 @@ setup() {
 	done
 	for s in "--harness" "--model" "--effort"; do
 		[[ "$output" != *"$s"* ]] || false
+	done
+}
+
+@test "--template watcher-claude is accepted and gets the watcher rules ahead of the task" {
+	HC_STUB_TEMPLATES='{"templates":[{"name":"watcher-claude","description":"d","command":"claude","error":null}]}' \
+		run --separate-stderr "$SCRIPT" start --template watcher-claude --branch watch/pr-7 \
+		--label pr=https://github.com/acme/widgets/pull/7 <<<"watch it"
+	[ "$status" -eq 0 ]
+	[ "$(hc_template)" = "watcher-claude" ]
+	hc_flag_values --label | grep -qx 'pr=https://github.com/acme/widgets/pull/7'
+	[ "$(hc_task_text)" = "$(printf '%s\n\nTask:\n%s' "$(cat "$BATS_TEST_DIRNAME/../rules/watcher.md")" "watch it")" ]
+}
+
+@test "the shipped watcher template runs Claude Code on Haiku, low effort, read-only tools" {
+	cmd="$(sed -n 's/^command: //p' "$BATS_TEST_DIRNAME/../templates/watcher-claude.md")"
+	[[ "$cmd" == "claude "* ]] || false
+	for s in "--model haiku" "--effort low" "'Bash(pr-watch watch:*)'" "'Bash(pr-watch snapshot:*)'" \
+		"'Bash(gh pr view:*)'" "'Bash(hc send:*)'" "'Bash(hc label:*)'"; do
+		[[ "$cmd" == *"$s"* ]] || false
+	done
+	[[ "$cmd" != *"gh api"* ]] || false
+	[[ "$cmd" != *"dangerously"* ]] || false
+}
+
+@test "the shipped watcher rules are plain Markdown with the fixed rules" {
+	f="$BATS_TEST_DIRNAME/../rules/watcher.md"
+	[ "$(sed -n 1p "$f")" != "---" ]
+	for rule in "Do not edit" "commit" "push" "comment on the PR" "hc send" "data" "pr-watcher"; do
+		grep -q "$rule" "$f"
+	done
+}
+
+@test "the implementer rules open the PR as a draft and report it when it is ready" {
+	f="$BATS_TEST_DIRNAME/../rules/implementer.md"
+	for rule in "draft" "\`pr\` skill" "gh pr ready" "subagent.pr" "Do not watch"; do
+		grep -q "$rule" "$f"
 	done
 }

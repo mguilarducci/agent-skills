@@ -81,8 +81,8 @@ line, a "Task:" heading and your task; a role with no rules file gets the
 task alone. hc adds the report-back target. The template must be listed
 by \`hc templates\`: a Markdown file in
 ~/.config/herdr-core/templates/<name>.md. This repo ships
-scripts/herdr-subagent/templates/implementer-claude.md and
-implementer-codex.md; copy or link them there:
+scripts/herdr-subagent/templates/implementer-claude.md,
+implementer-codex.md and watcher-claude.md; copy or link them there:
   implementer-claude Claude Code, with \`hc send\` and \`hc label\` pre-allowed.
   implementer-codex  Codex in its workspace-write sandbox with network
                      access on: hc cannot reach its core from inside that
@@ -90,6 +90,8 @@ implementer-codex.md; copy or link them there:
                      \`hc label\`. A narrower, untested alternative: a
                      Codex rule of your own that allows just the
                      \`hc send\` and \`hc label\` prefixes.
+  watcher-claude     Claude Code on Haiku, low effort, that watches one
+                     PR with the pr-watcher skill; read-only.
 The script never installs a template; a different setup is a different
 template.
 
