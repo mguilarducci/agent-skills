@@ -211,9 +211,13 @@ setup() {
 	done
 }
 
-@test "the implementer rules open the PR as a draft and report it when it is ready" {
+@test "the implementer rules: a draft PR, reviewed by the parent before it is marked ready" {
 	f="$BATS_TEST_DIRNAME/../rules/implementer.md"
-	for rule in "draft" "\`pr\` skill" "gh pr ready" "subagent.pr" "Do not watch"; do
-		grep -q "$rule" "$f"
+	for rule in "gh pr create --draft" "\`pr\` skill" "subagent.pr=<PR URL>" \
+		"report the draft PR's URL to your parent with \`hc send\` and wait" \
+		"Your parent starts the review, never you" \
+		"Mark the PR ready (\`gh pr ready <PR URL>\`) only after your parent says the review passed" \
+		"then report its URL again right away" "Do not watch the PR" "Never start one yourself"; do
+		grep -qF "$rule" "$f"
 	done
 }
