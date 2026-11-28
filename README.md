@@ -77,7 +77,9 @@ herdr-subagent close feat/login   # once the PR is merged
     --branch orchestrate/84 --issue 84 <<<"Spec issue #84"
   ```
 
-  A missing template exits 4 and creates nothing.
+  `watcher-claude` runs Claude Code on Haiku with low effort, allowed only
+  `pr-watch`, `gh pr view`, `gh pr checks` and `hc send`; see pr-watcher
+  below. A missing template exits 4 and creates nothing.
 - `--parent <t>`: the live hc terminal that gets the reports (default
   `$HC_TERMINAL_ID`). Run it from an hc terminal, under `hc run --bg`, or pass
   `--parent`; without a live parent, `start` exits 4 and creates nothing.
@@ -145,6 +147,34 @@ terminal's hc record is removed (a live one is killed first), and
 After `start` exits 2 to 5, nothing was created.
 
 See `herdr-subagent --help` for every flag and the tips for agents.
+
+## pr-watcher
+
+A skill that follows a ready PR with a **watcher**: a Herdr subagent on Haiku,
+started from the `watcher-claude` Template, that reports every change on the
+PR to its parent with `hc send`. It only detects and reports.
+
+Its change detector, `skills/pr-watcher/scripts/pr-watch` (Python 3.9+, the
+standard library and `gh`), polls GitHub without spending tokens and prints
+one `PR_WATCH_WAKE` line per change worth a wake. `pr-watch --help` is the
+full reference. Each poll (every 120 s by default) costs one GraphQL query and
+one REST call, about 30 of each per watched PR per hour, against the account's
+separate GraphQL and REST limits (5,000 an hour each). A call refused for the
+rate limit makes the watcher wait for the reset instead of failing. The watcher's Template allows it by name, so link it onto
+`PATH`:
+
+```sh
+ln -s "$PWD/skills/pr-watcher/scripts/pr-watch" ~/.local/bin/pr-watch
+```
+
+State lives in `~/.local/agent-skills/pr-watcher/<host>-<owner>-<repo>-<n>/`
+(`--state-root` or `$PR_WATCHER_STATE_ROOT` moves it). The detector is copied
+from `pr-snapshot` in the `ce-babysit-pr` skill of
+[EveryInc/compound-engineering-plugin](https://github.com/EveryInc/compound-engineering-plugin),
+MIT licensed, Copyright (c) 2025 Every, trimmed of everything that acts on
+the PR; its license is kept in `skills/pr-watcher/LICENSE`.
+
+Tests: `bats skills/pr-watcher/scripts/test`.
 
 ## herdr-implement-spec
 

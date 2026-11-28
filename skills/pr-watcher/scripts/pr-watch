@@ -1,0 +1,1008 @@
+#!/usr/bin/env python3
+"""pr-watch: a token-free change detector for one GitHub pull request.
+
+Copied from `pr-snapshot` in the ce-babysit-pr skill of
+EveryInc/compound-engineering-plugin (MIT, Copyright (c) 2025 Every; see
+LICENSE next to this skill) and trimmed to detection only: it never acts on
+the PR. Kept from the source: the fetch, the diff, wake reasons, comment
+coalescing, the settle window, the mergeability identity proof, the
+approval-gate probe, the stack probe and unrequested-base-merge detection.
+
+Commands:
+  watch <PR URL>     Poll the PR until a change is worth a wake, print one
+                     PR_WATCH_WAKE line and exit.
+  snapshot <PR URL>  Print the report for the last wake: a status line and
+                     every change with its author and link.
+
+Runs on Python 3.9 with the standard library only. Needs `gh` on PATH.
+"""
+import argparse
+import errno
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit
+
+PROG = "pr-watch"
+WAKE = "PR_WATCH_WAKE"
+
+DEFAULT_INTERVAL = 120.0
+DEFAULT_COALESCE = 180.0
+DEFAULT_SETTLE = 300.0
+DEFAULT_MAX_RUNTIME = 8 * 60 * 60.0
+DEFAULT_BACKOFF_CAP = 600.0
+MAX_FAILURES = 5
+
+FAILING = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+FINAL_REASONS = ("terminal", "draft", "max-runtime", "error")
+# Change kinds, in the order a wake picks its reason from.
+CHANGE_KINDS = ("head", "base", "unrequested-base-merge", "conflict", "behind",
+                "approval-gate", "checks-done", "check", "review", "thread", "comment")
+# Kinds that wait for the coalesce window of quiet before they wake.
+COMMENT_KINDS = {"thread", "comment"}
+
+EXIT_USAGE = 2
+EXIT_BUSY = 4
+EXIT_NO_STATE = 5
+
+USAGE = """\
+usage: pr-watch watch <PR URL> [--interval S] [--coalesce S] [--settle S]
+                [--max-runtime S] [--backoff-cap S] [--state-root DIR]
+       pr-watch snapshot <PR URL> [--json] [--state-root DIR]
+
+watch polls the PR every --interval seconds (default 120) and exits after
+printing one line:
+  PR_WATCH_WAKE reason=<r> url=<url> state=<OPEN|MERGED|CLOSED|UNKNOWN>
+                events=<n> checks=<passed>/<failed>/<pending> threads=<n>
+Reasons: baseline, terminal, merge-ready, draft, max-runtime, error, or the
+change that woke it: head, base, unrequested-base-merge, conflict, behind,
+approval-gate, checks-done, check, review, thread, comment.
+Comment-only changes wait for --coalesce seconds of quiet (default 180);
+merge-ready needs --settle seconds of quiet (default 300); --max-runtime is
+the wall-clock limit of one watcher run (default 28800, 8 hours). A failing
+gh call is retried with backoff up to --backoff-cap seconds (default 600);
+the fifth failure in a row wakes with error. A call refused for GitHub's
+rate limit is not a failure: the watch waits for the limit to reset.
+
+Each poll costs one GraphQL query and one REST call (the base branch tip),
+plus extra pages only when a connection has more than 100 items, and one
+REST call for the approval gate on a fork PR. The poll interval has 10%
+jitter.
+
+snapshot prints the report for the last wake. After a terminal wake it also
+removes the PR's state directory.
+
+State: <root>/<host>-<owner>-<repo>-<n>/, where root is --state-root, else
+$PR_WATCHER_STATE_ROOT, else ~/.local/agent-skills/pr-watcher.
+
+Exit codes: 0 a wake line was printed (watch) or a report (snapshot);
+2 usage error; 4 another live watch owns this PR; 5 no state to report.
+"""
+
+
+class GhError(Exception):
+    """An essential gh call failed: counts toward backoff and the error wake, unless GitHub
+    refused it for the rate limit, which is waited out instead."""
+
+    def __init__(self, message, rate_limited=False):
+        super().__init__(message)
+        self.rate_limited = rate_limited
+
+
+RATE_LIMITED = re.compile(r"rate limit|HTTP 429", re.IGNORECASE)
+
+
+class Usage(Exception):
+    pass
+
+
+# --- small helpers -----------------------------------------------------------
+
+def now_ts():
+    return time.time()
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+
+def short(sha):
+    return (sha or "unknown")[:7]
+
+
+def valid_oid(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", value))
+
+
+def body_hash(body):
+    return hashlib.sha1((body or "").encode("utf-8")).hexdigest()[:16]
+
+
+def login(node):
+    """A login without the `[bot]` suffix REST adds and GraphQL leaves off."""
+    name = ((node or {}).get("login") or "") if isinstance(node, dict) else ""
+    return re.sub(r"\[bot\]$", "", name) or None
+
+
+def run(cmd):
+    # gh honors CLICOLOR_FORCE / GH_FORCE_TTY even for JSON output; pin plain output.
+    env = os.environ.copy()
+    env["NO_COLOR"] = "1"
+    env.pop("CLICOLOR_FORCE", None)
+    env.pop("GH_FORCE_TTY", None)
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env)
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+def run_json(cmd, label):
+    """An essential call: a failure or unparsable output raises GhError."""
+    r = run(cmd)
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        raise GhError(f"{label} failed: {err or 'exit ' + str(r.returncode)}",
+                      rate_limited=bool(RATE_LIMITED.search(err)))
+    try:
+        return json.loads(r.stdout)
+    except (TypeError, ValueError):
+        raise GhError(f"{label} returned invalid JSON")
+
+
+def try_json(cmd):
+    """A best-effort call: None on any failure."""
+    r = run(cmd)
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout)
+    except (TypeError, ValueError):
+        return None
+
+
+def dig(value, *keys):
+    for k in keys:
+        if isinstance(value, dict):
+            value = value.get(k)
+        elif isinstance(value, list) and isinstance(k, int) and -len(value) <= k < len(value):
+            value = value[k]
+        else:
+            return None
+    return value
+
+
+# --- the PR reference --------------------------------------------------------
+
+class PR:
+    def __init__(self, url):
+        parsed = urlsplit((url or "").strip())
+        parts = [p for p in parsed.path.split("/") if p]
+        if (parsed.scheme not in ("http", "https") or not parsed.netloc or len(parts) != 4
+                or parts[2] != "pull" or not parts[3].isdigit() or int(parts[3]) < 1):
+            raise Usage(f"not a pull request URL: {url!r} (want https://<host>/<owner>/<repo>/pull/<n>)")
+        self.host = parsed.netloc.lower()
+        self.owner, self.name, self.number = parts[0], parts[1], int(parts[3])
+        self.url = f"https://{parsed.netloc}/{self.owner}/{self.name}/pull/{self.number}"
+
+    @property
+    def repo(self):
+        return f"{self.host}/{self.owner}/{self.name}"
+
+    def host_args(self):
+        return [] if self.host == "github.com" else ["--hostname", self.host]
+
+    def slug(self):
+        safe = lambda s: re.sub(r"[^A-Za-z0-9._-]", "_", s)
+        return f"{safe(self.host)}-{safe(self.owner)}-{safe(self.name)}-{self.number}"
+
+    def graphql(self, query, label, essential=True, **variables):
+        cmd = ["gh", "api", "graphql", *self.host_args(), "-f", f"owner={self.owner}",
+               "-f", f"repo={self.name}", "-F", f"pr={self.number}"]
+        for k, v in variables.items():
+            if v is not None:
+                cmd += ["-f", f"{k}={v}"]
+        cmd += ["-f", f"query={query}"]
+        if essential:
+            return run_json(cmd, label)
+        return try_json(cmd)
+
+    def api(self, path):
+        return try_json(["gh", "api", *self.host_args(), path])
+
+
+# --- fetch -------------------------------------------------------------------
+
+# One GraphQL query per poll reads everything but the REST base tip; later pages of a
+# connection are read only when it has them.
+THREAD_FIELDS = """nodes{ id isResolved path line
+        comments(last:100){ nodes{ id url createdAt lastEditedAt author{ login } } } }
+      pageInfo{ hasNextPage endCursor }"""
+REVIEW_FIELDS = """nodes{ id url state author{ login } }
+      pageInfo{ hasNextPage endCursor }"""
+COMMENT_FIELDS = """nodes{ id url body author{ login } }
+      pageInfo{ hasNextPage endCursor }"""
+CONTEXT_FIELDS = """nodes{ __typename
+        ... on CheckRun { name status conclusion detailsUrl completedAt databaseId
+          checkSuite { workflowRun { workflow { name } } } }
+        ... on StatusContext { context state targetUrl } }
+      pageInfo{ hasNextPage endCursor }"""
+
+PR_QUERY = f"""
+query($owner:String!,$repo:String!,$pr:Int!){{
+  repository(owner:$owner,name:$repo){{
+    defaultBranchRef{{ name }}
+    pullRequest(number:$pr){{
+      url number state isDraft headRefOid baseRefName headRefName isCrossRepository reviewDecision
+      mergeable mergeStateStatus
+      baseRef {{ target {{ oid }} }}
+      headRef {{ target {{ ... on Commit {{
+        author {{ name user {{ login }} }}
+        parents(first:2) {{ nodes {{ oid }} }} }} }} }}
+      potentialMergeCommit {{ oid parents(first:2) {{ nodes {{ oid }} }} }}
+      commits(last:1){{ nodes{{ commit{{ oid statusCheckRollup{{
+        contexts(first:100){{ {CONTEXT_FIELDS} }} }} }} }} }}
+      reviewThreads(first:100){{ {THREAD_FIELDS} }}
+      reviews(first:100){{ {REVIEW_FIELDS} }}
+      comments(first:100){{ {COMMENT_FIELDS} }}
+  }} }}
+}}"""
+
+
+def page_query(connection, fields):
+    return f"""
+query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){{
+  repository(owner:$owner,name:$repo){{ pullRequest(number:$pr){{
+    {connection}(first:100,after:$cursor){{ {fields} }} }} }} }}"""
+
+
+THREADS_QUERY = page_query("reviewThreads", THREAD_FIELDS)
+REVIEWS_QUERY = page_query("reviews", REVIEW_FIELDS)
+COMMENTS_QUERY = page_query("comments", COMMENT_FIELDS)
+CONTEXTS_QUERY = f"""
+query($owner:String!,$repo:String!,$pr:Int!,$oid:GitObjectID!,$cursor:String){{
+  repository(owner:$owner,name:$repo){{ object(oid:$oid){{ ... on Commit {{ statusCheckRollup{{
+    contexts(first:100,after:$cursor){{ {CONTEXT_FIELDS} }} }} }} }} }} }}"""
+
+
+def rest_of_pages(pr, first, query, path, label, **variables):
+    """Every node of a connection whose first page is `first`, reading the later pages with
+    `query`: never trust one first:N read."""
+    if not isinstance(first, dict):
+        raise GhError(f"{label} missing from the PR query")
+    out, conn = [], first
+    while True:
+        out.extend(conn.get("nodes") or [])
+        info = conn.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return out
+        cursor = info.get("endCursor")
+        if not cursor:
+            raise GhError(f"{label} has a next page without a cursor")
+        conn = dig(pr.graphql(query, label, cursor=cursor, **variables), *path)
+        if not isinstance(conn, dict):
+            raise GhError(f"{label} page returned nothing")
+
+
+def threads_of(nodes):
+    threads = {}
+    for n in nodes:
+        if n.get("isResolved") or not n.get("id"):
+            continue
+        cs = dig(n, "comments", "nodes") or []
+        # Edits are seen only in the last 100 comments of a thread.
+        latest = max(cs, key=lambda c: c.get("lastEditedAt") or c.get("createdAt") or "", default={})
+        threads[n["id"]] = {
+            "path": n.get("path"), "line": n.get("line"),
+            "identity": [cs[-1].get("id") if cs else None,
+                         max((c.get("lastEditedAt") or c.get("createdAt") or "" for c in cs), default="")],
+            "author": login(latest.get("author")),
+            "url": latest.get("url") or (cs[0].get("url") if cs else None),
+        }
+    return threads
+
+
+def reviews_of(nodes):
+    return {n["id"]: {"state": n.get("state"), "author": login(n.get("author")), "url": n.get("url")}
+            for n in nodes if n.get("id") and n.get("state") != "PENDING"}
+
+
+def comments_of(nodes):
+    return {c["id"]: {"author": login(c.get("author")), "url": c.get("url"), "edit": body_hash(c.get("body"))}
+            for c in nodes if c.get("id") and (c.get("body") or "").strip()}
+
+
+def normalize_checks(rollup, merge_state_trusted_clean, pr=None, head=None, corroborate=True):
+    """Checks of the current head, keyed workflow/name (#n for duplicates)."""
+    checks, seen = {}, {}
+    for c in rollup or []:
+        if c.get("__typename") == "StatusContext":
+            name = c.get("context") or "status"
+            state = (c.get("state") or "").upper()
+            status = "COMPLETED" if state in ("SUCCESS", "FAILURE", "ERROR") else "IN_PROGRESS"
+            conclusion = {"ERROR": "FAILURE"}.get(state, state) if status == "COMPLETED" else None
+            key, url = name, c.get("targetUrl")
+        else:
+            name = c.get("name") or "check"
+            wf = dig(c, "checkSuite", "workflowRun", "workflow", "name")
+            status = (c.get("status") or "").upper() or "IN_PROGRESS"
+            conclusion = (c.get("conclusion") or "").upper() or None
+            if corroborate and corroborated_finished(pr, c, head):
+                status = "COMPLETED"
+            key, url = (f"{wf}/{name}" if wf else name), c.get("detailsUrl")
+        # The rollup lists replaced runs too; CLEAN is GitHub's verdict that none of them blocks.
+        if merge_state_trusted_clean and conclusion in FAILING:
+            continue
+        if key in seen:
+            seen[key] += 1
+            key = f"{key}#{seen[key]}"
+        else:
+            seen[key] = 0
+        checks[key] = {"status": status, "conclusion": conclusion, "url": url}
+    return checks
+
+
+TERMINAL_CONCLUSIONS = FAILING | {"NEUTRAL", "SKIPPED", "SUCCESS"}
+
+
+def corroborated_finished(pr, check, head):
+    """GitHub sometimes reports a CheckRun IN_PROGRESS with a conclusion and a completion time.
+    It counts as finished only when its own REST record, its job, its check suite and its Actions
+    workflow run all report the same conclusion on this exact head."""
+    if pr is None or check.get("__typename") != "CheckRun":
+        return False
+    conclusion = str(check.get("conclusion") or "").upper()
+    if (str(check.get("status") or "").upper() != "IN_PROGRESS" or not check.get("completedAt")
+            or conclusion not in TERMINAL_CONCLUSIONS):
+        return False
+    m = re.fullmatch(rf"https://{re.escape(pr.host)}/{re.escape(pr.owner)}/{re.escape(pr.name)}"
+                     r"/actions/runs/(\d+)/job/(\d+)/?", str(check.get("detailsUrl") or ""))
+    if not m:
+        return False
+    run_id, job_id = int(m.group(1)), int(m.group(2))
+    if check.get("databaseId") not in (None, job_id):
+        return False
+    same = lambda v: isinstance(v, str) and isinstance(head, str) and v.lower() == head.lower()
+    up = lambda v: str(v or "").upper()
+    base = f"repos/{pr.owner}/{pr.name}"
+    cr = pr.api(f"{base}/check-runs/{job_id}")
+    if not cr or not same(cr.get("head_sha")) or up(cr.get("conclusion")) != conclusion or not cr.get("completed_at"):
+        return False
+    suite_id = dig(cr, "check_suite", "id")
+    if not isinstance(suite_id, int):
+        return False
+    job = pr.api(f"{base}/actions/jobs/{job_id}")
+    if (not job or job.get("id") != job_id or not same(job.get("head_sha"))
+            or up(job.get("conclusion")) != conclusion or not job.get("completed_at")):
+        return False
+    for parent in (pr.api(f"{base}/check-suites/{suite_id}"), pr.api(f"{base}/actions/runs/{run_id}")):
+        if (not parent or not same(parent.get("head_sha")) or up(parent.get("status")) != "COMPLETED"
+                or up(parent.get("conclusion")) != conclusion):
+            return False
+    return True
+
+
+def fetch_base_tip(pr, ref):
+    """The base branch tip from the REST Git-ref API, with the Git transport for a REST 404."""
+    if not ref:
+        return None
+    path = f"repos/{pr.owner}/{pr.name}/git/ref/heads/{quote(ref, safe='/')}"
+    r = run(["gh", "api", *pr.host_args(), path])
+    if r.returncode == 0:
+        try:
+            oid = dig(json.loads(r.stdout), "object", "sha")
+        except (TypeError, ValueError):
+            oid = None
+        return oid if valid_oid(oid) else None
+    if not re.search(r"\bHTTP\s+404\b", r.stderr or "", re.IGNORECASE):
+        return None
+    # Some private-repository OAuth sessions get 404 from REST; ask git, with gh's credentials.
+    exact = f"refs/heads/{ref}"
+    remote = f"https://{pr.host}/{quote(pr.owner, safe='')}/{quote(pr.name, safe='')}.git"
+    env = os.environ.copy()
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""})
+    try:
+        g = subprocess.run(["git", "-c", "core.askPass=", "-c", "credential.helper=",
+                            "-c", "credential.helper=!gh auth git-credential",
+                            "ls-remote", "--exit-code", "--refs", remote, exact],
+                           capture_output=True, text=True, env=env, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if g.returncode != 0:
+        return None
+    hits = [f[0] for f in (line.split() for line in g.stdout.splitlines())
+            if len(f) == 2 and f[1] == exact and valid_oid(f[0])]
+    return hits[0] if len(hits) == 1 else None
+
+
+def mergeability(ident, base_tip):
+    """Whether GitHub's mergeability is proven against the current base and head.
+
+    Trusted only when the REST base tip, the GraphQL base and the test merge's
+    parents agree.
+    """
+    head = ident.get("headRefOid")
+    mergeable = ident.get("mergeable")
+    status = ident.get("mergeStateStatus")
+    result = {"mergeable": mergeable, "status": status, "certain": False}
+    if not valid_oid(head) or not valid_oid(base_tip):
+        return result
+    graphql_base = dig(ident, "baseRef", "target", "oid")
+    if not valid_oid(graphql_base) or graphql_base.lower() != base_tip.lower():
+        return result
+    if mergeable == "MERGEABLE" and status not in (None, "UNKNOWN", "DIRTY"):
+        pmc = ident.get("potentialMergeCommit")
+        parents = [dig(n, "oid") for n in (dig(pmc, "parents", "nodes") or [])]
+        if (not isinstance(pmc, dict) or len(parents) != 2 or not all(valid_oid(p) for p in parents)
+                or parents[1].lower() != head.lower()):
+            return result
+        if parents[0].lower() != base_tip.lower():
+            # GitHub can leave its test merge on the old base for 20+ minutes, or indefinitely,
+            # after the base moves. With the head and both base reads agreeing, the cached verdict
+            # for this head is accepted and disclosed: waiting adds nothing, GitHub rechecks at merge.
+            result["stale"] = True
+    elif not (mergeable == "CONFLICTING" and status == "DIRTY"):
+        return result
+    result["certain"] = True
+    return result
+
+
+def fetch_awaiting_approval(pr, head, cross_repository):
+    """Workflow runs on this head waiting for maintainer approval, or None when unknown.
+    Only a fork PR can be gated, so a same-repo PR costs no call."""
+    if not cross_repository or not valid_oid(head):
+        return 0
+    data = pr.api(f"repos/{pr.owner}/{pr.name}/actions/runs?head_sha={head}&per_page=50")
+    runs = dig(data, "workflow_runs")
+    if not isinstance(runs, list):
+        return None
+    return sum(1 for r in runs if r.get("status") in ("action_required", "waiting")
+               or r.get("conclusion") == "action_required")
+
+
+def is_force_push(pr, old, new):
+    """True when the old head is not in the new head's history, None when unknown."""
+    if not (valid_oid(old) and valid_oid(new)):
+        return None
+    status = dig(pr.api(f"repos/{pr.owner}/{pr.name}/compare/{old}...{new}"), "status")
+    if status in ("diverged", "behind"):
+        return True
+    if status in ("ahead", "identical"):
+        return False
+    return None
+
+
+def fetch_stack(pr, obs):
+    """Open parent and dependent PRs, by branch name: best effort, for the report only."""
+    fields = "number,url,state,baseRefName,headRefName,isCrossRepository"
+    stack = {"parents": [], "dependents": [], "known": True}
+    base, head = obs.get("base_ref"), obs.get("head_ref")
+    if base and base != obs.get("default_branch"):
+        found = try_json(["gh", "pr", "list", "--repo", pr.repo, "--state", "all", "--head", base,
+                          "--limit", "20", "--json", fields])
+        if found is None:
+            stack["known"] = False
+        else:
+            stack["parents"] = [{"number": p.get("number"), "url": p.get("url"), "state": p.get("state")}
+                                for p in found if p.get("headRefName") == base
+                                and not p.get("isCrossRepository") and p.get("number") != pr.number]
+    if head and not obs.get("cross_repository"):
+        found = try_json(["gh", "pr", "list", "--repo", pr.repo, "--state", "open", "--base", head,
+                          "--limit", "100", "--json", fields])
+        if found is None:
+            stack["known"] = False
+        else:
+            stack["dependents"] = [{"number": p.get("number"), "url": p.get("url"), "state": p.get("state")}
+                                   for p in found if p.get("baseRefName") == head
+                                   and p.get("number") != pr.number]
+    return stack
+
+
+def fetch(pr, prior):
+    """One observation of the PR. Raises GhError when an essential read fails."""
+    data = pr.graphql(PR_QUERY, "PR query")
+    view = dig(data, "data", "repository", "pullRequest")
+    if not isinstance(view, dict):
+        raise GhError("PR query returned no pull request")
+    head = view.get("headRefOid")
+    base_tip = fetch_base_tip(pr, view.get("baseRefName"))
+    merge = mergeability(view, base_tip)
+    trusted_clean = merge["certain"] and merge["status"] == "CLEAN"
+    nodes = dig(view, "headRef", "target", "parents", "nodes")
+    parents = ([str(dig(n, "oid")).lower() for n in nodes if valid_oid(dig(n, "oid"))]
+               if isinstance(nodes, list) else None)
+    commit = dig(view, "commits", "nodes", 0, "commit") or {}
+    contexts = []
+    # The rollup of an older commit is never read as this head's checks.
+    if str(commit.get("oid") or "").lower() == str(head or "").lower():
+        contexts = rest_of_pages(pr, dig(commit, "statusCheckRollup", "contexts") or {"nodes": []},
+                                 CONTEXTS_QUERY,
+                                 ("data", "repository", "object", "statusCheckRollup", "contexts"),
+                                 "checks", oid=head)
+    page = ("data", "repository", "pullRequest")
+    obs = {
+        "url": view.get("url") or pr.url,
+        "state": view.get("state"),
+        "is_draft": bool(view.get("isDraft")),
+        "head": head,
+        "head_author": (login(dig(view, "headRef", "target", "author", "user"))
+                        or dig(view, "headRef", "target", "author", "name")) if parents is not None else None,
+        "head_parents": parents,
+        "base_ref": view.get("baseRefName"),
+        "head_ref": view.get("headRefName"),
+        "cross_repository": bool(view.get("isCrossRepository")),
+        "default_branch": dig(data, "data", "repository", "defaultBranchRef", "name"),
+        "base_oid": base_tip,
+        "graphql_base_oid": dig(view, "baseRef", "target", "oid"),
+        "review_decision": view.get("reviewDecision") or None,
+        "merge": merge,
+        "checks": normalize_checks(contexts, trusted_clean, pr, head),
+        "threads": threads_of(rest_of_pages(pr, view.get("reviewThreads"), THREADS_QUERY,
+                                            page + ("reviewThreads",), "review threads")),
+        "reviews": reviews_of(rest_of_pages(pr, view.get("reviews"), REVIEWS_QUERY,
+                                            page + ("reviews",), "reviews")),
+        "comments": comments_of(rest_of_pages(pr, view.get("comments"), COMMENTS_QUERY,
+                                              page + ("comments",), "comments")),
+        "awaiting_approval": fetch_awaiting_approval(pr, head, bool(view.get("isCrossRepository"))),
+        "force_push": None,
+    }
+    if prior and prior.get("head") and prior.get("head") != head:
+        obs["force_push"] = is_force_push(pr, prior.get("head"), head)
+    return obs
+
+
+# --- diff --------------------------------------------------------------------
+
+def carry(prior, obs):
+    """The observation as it will be saved: unproven values keep the last proven ones."""
+    obs = json.loads(json.dumps(obs))
+    p = prior or {}
+    # A head seen during the watch whose parents could not be read stays pending until they can.
+    if prior is not None and obs.get("head_parents") is None and (
+            p.get("head") != obs.get("head") or p.get("parents_pending") == obs.get("head")):
+        obs["parents_pending"] = obs.get("head")
+    obs["proven_merge"] = obs["merge"]["status"] if obs["merge"]["certain"] else p.get("proven_merge")
+    if obs["awaiting_approval"] is None:
+        obs["awaiting_approval"] = p.get("awaiting_approval") or 0
+    return obs
+
+
+def event(kind, text, author=None, url=None, key=None):
+    return {"kind": kind, "text": text, "author": author, "url": url, "key": key or text}
+
+
+def diff(prior, cur):
+    """Every change from the last reported observation to the current one."""
+    p = prior or {"checks": {}, "threads": {}, "reviews": {}, "comments": {}}
+    events = []
+    url = cur.get("url")
+    head_changed = prior is not None and p.get("head") != cur.get("head")
+    if head_changed:
+        how = " (force-push)" if cur.get("force_push") else ""
+        events.append(event("head", f"head {short(p.get('head'))} -> {short(cur.get('head'))}{how}",
+                            cur.get("head_author"), f"{url}/commits/{cur.get('head')}"))
+    # A head that appeared during the watch is classified once its parents can be read.
+    if head_changed or (prior is not None and p.get("parents_pending") == cur.get("head")):
+        parents = cur.get("head_parents") or []
+        base_oids = {str(o).lower() for o in (cur.get("base_oid"), cur.get("graphql_base_oid"),
+                                              p.get("base_oid"), p.get("graphql_base_oid"))
+                     if valid_oid(o)}
+        base_parent = next((x for x in parents if x in base_oids), None)
+        if len(parents) == 2 and base_parent:
+            events.append(event("unrequested-base-merge",
+                                f"head {short(cur.get('head'))} merges base {cur.get('base_ref')} "
+                                f"({short(base_parent)}) into the branch", cur.get("head_author"),
+                                f"{url}/commits/{cur.get('head')}"))
+    if prior is not None and p.get("base_ref") != cur.get("base_ref"):
+        events.append(event("base", f"base {p.get('base_ref')} -> {cur.get('base_ref')}", None, url))
+    was, now = p.get("proven_merge"), cur.get("proven_merge")
+    for kind, value, label in (("conflict", "DIRTY", "CONFLICTING"), ("behind", "BEHIND", "BEHIND")):
+        if (was == value) != (now == value):
+            events.append(event(kind, f"became {label}" if now == value else f"no longer {label}",
+                                None, url))
+    if bool(p.get("awaiting_approval")) != bool(cur.get("awaiting_approval")):
+        text = (f"{cur['awaiting_approval']} workflow run(s) waiting for maintainer approval"
+                if cur.get("awaiting_approval") else "no workflow run waits for approval any more")
+        events.append(event("approval-gate", text, None, f"{url}/checks"))
+    # Checks of an older head never count: on a new head every check starts over.
+    prior_checks = p.get("checks", {}) if not head_changed else {}
+    finished = []
+    for key, c in sorted(cur.get("checks", {}).items()):
+        before = prior_checks.get(key) or {}
+        if c["status"] == "COMPLETED" and (before.get("status") != "COMPLETED"
+                                           or before.get("conclusion") != c.get("conclusion")):
+            finished.append(event("check", f"{key} finished {c.get('conclusion') or 'COMPLETED'}",
+                                  None, c.get("url"), f"check:{key}:{c.get('conclusion')}"))
+    events.extend(finished)
+    checks = cur.get("checks", {})
+    if finished and checks and all(c["status"] == "COMPLETED" for c in checks.values()):
+        passed, failed, _ = check_counts(checks)
+        events.append(event("checks-done", f"all {len(checks)} checks finished: {passed} passed, {failed} failed",
+                            None, f"{url}/checks"))
+    for rid, r in cur.get("reviews", {}).items():
+        if rid not in p.get("reviews", {}):
+            events.append(event("review", f"review {r.get('state')}", r.get("author"), r.get("url"),
+                                f"review:{rid}"))
+    for tid, t in cur.get("threads", {}).items():
+        before = p.get("threads", {}).get(tid)
+        where = f"{t.get('path')}:{t.get('line')}" if t.get("line") else f"{t.get('path')}"
+        if before is None:
+            events.append(event("thread", f"new review thread on {where}", t.get("author"),
+                                t.get("url"), f"thread:{tid}:{t.get('identity')}"))
+        elif before.get("identity") != t.get("identity"):
+            events.append(event("thread", f"new or edited comment in the thread on {where}",
+                                t.get("author"), t.get("url"), f"thread:{tid}:{t.get('identity')}"))
+    for cid, c in cur.get("comments", {}).items():
+        before = p.get("comments", {}).get(cid)
+        if before is None:
+            events.append(event("comment", "new comment", c.get("author"), c.get("url"),
+                                f"comment:{cid}:{c.get('edit')}"))
+        elif before.get("edit") != c.get("edit"):
+            events.append(event("comment", "edited comment", c.get("author"), c.get("url"),
+                                f"comment:{cid}:{c.get('edit')}"))
+    return events
+
+
+def check_counts(checks):
+    passed = sum(1 for c in checks.values() if c["status"] == "COMPLETED" and c.get("conclusion") not in FAILING)
+    failed = sum(1 for c in checks.values() if c["status"] == "COMPLETED" and c.get("conclusion") in FAILING)
+    pending = sum(1 for c in checks.values() if c["status"] != "COMPLETED")
+    return passed, failed, pending
+
+
+def merge_ready(obs):
+    checks = obs.get("checks", {})
+    _, failed, pending = check_counts(checks)
+    m = obs.get("merge", {})
+    return (obs.get("state") == "OPEN" and not obs.get("is_draft") and m.get("certain")
+            and m.get("mergeable") == "MERGEABLE" and m.get("status") == "CLEAN"
+            and failed == 0 and pending == 0 and not obs.get("awaiting_approval"))
+
+
+def pick_reason(events):
+    kinds = {e["kind"] for e in events}
+    return next(k for k in CHANGE_KINDS if k in kinds)
+
+
+# --- state -------------------------------------------------------------------
+
+def state_root(args):
+    root = args.state_root or os.environ.get("PR_WATCHER_STATE_ROOT")
+    return root or os.path.join(os.path.expanduser("~"), ".local", "agent-skills", "pr-watcher")
+
+
+def load_state(path):
+    try:
+        with open(path) as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_state(state_dir, state):
+    os.makedirs(state_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=state_dir, prefix=".state.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(state_dir, "state.json"))
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError as exc:
+        return exc.errno == errno.EPERM
+    return True
+
+
+def acquire_pidfile(state_dir):
+    """Own the PR's watch: refuse a live owner, take over from a dead one.
+    Returns (pidfile, live owner pid, whether a dead owner was taken over)."""
+    os.makedirs(state_dir, exist_ok=True)
+    path = os.path.join(state_dir, "watch.pid")
+    took_over = False
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                with open(path) as f:
+                    pid = int(f.read().strip() or "0")
+            except (OSError, ValueError):
+                pid = 0
+            if pid > 0 and pid != os.getpid() and pid_alive(pid):
+                return None, pid, False
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            took_over = True
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{os.getpid()}\n")
+        return path, None, took_over
+    return None, 0, False
+
+
+def release_pidfile(path):
+    try:
+        with open(path) as f:
+            if f.read().strip() == str(os.getpid()):
+                os.unlink(path)
+    except OSError:
+        pass
+
+
+# --- watch -------------------------------------------------------------------
+
+def rate_limit_wait(interval):
+    """Seconds until GitHub's exhausted rate limit resets, read from `gh api rate_limit` (a call
+    that does not count against the limit); at least one interval."""
+    data = try_json(["gh", "api", "rate_limit"])
+    resets = [r.get("reset") for r in (dig(data, "resources") or {}).values()
+              if isinstance(r, dict) and r.get("remaining") == 0 and isinstance(r.get("reset"), (int, float))]
+    wait = max(resets) - now_ts() + 1 if resets else 0
+    return max(interval, wait)
+
+
+def wake_line(reason, obs, events, url):
+    obs = obs or {}
+    passed, failed, pending = check_counts(obs.get("checks") or {})
+    return (f"{WAKE} reason={reason} url={url} state={obs.get('state') or 'UNKNOWN'} "
+            f"events={len(events)} checks={passed}/{failed}/{pending} threads={len(obs.get('threads') or {})}")
+
+
+def cmd_watch(args, pr):
+    state_dir = os.path.join(state_root(args), pr.slug())
+    pidfile, owner, took_over = acquire_pidfile(state_dir)
+    if pidfile is None:
+        print(f"{PROG}: another watch (pid {owner}) owns {pr.url}; state in {state_dir}", file=sys.stderr)
+        return EXIT_BUSY
+
+    def on_signal(signum, _frame):
+        release_pidfile(pidfile)
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    state_path = os.path.join(state_dir, "state.json")
+    state = load_state(state_path) or {"version": 1, "url": pr.url}
+    try:
+        return watch_loop(args, pr, state_dir, state, took_over)
+    except Exception as exc:  # the detector never dies without a wake line
+        state["last_wake"] = {"reason": "error", "at": iso(now_ts()), "events": [],
+                              "error": f"{type(exc).__name__}: {exc}"}
+        try:
+            save_state(state_dir, state)
+        except OSError:
+            pass
+        print(wake_line("error", state.get("reported"), [], pr.url), flush=True)
+        return 0
+    finally:
+        release_pidfile(pidfile)
+
+
+def watch_loop(args, pr, state_dir, state, took_over):
+    start = now_ts()
+    last = state.get("last_wake") or {}
+    # A new watcher run: no state yet, the last run ended on a final wake, or its owner died.
+    if not state.get("run_started_at") or last.get("reason") in FINAL_REASONS or took_over:
+        state["run_started_at"] = start
+        save_state(state_dir, state)
+    run_started = float(state["run_started_at"])
+    prior = state.get("reported")
+    latest = None  # the last observation, shown by a max-runtime or error report
+    failures = 0
+    pending_sig, pending_since = None, None
+
+    def wake(reason, obs, events, **extra):
+        t = now_ts()
+        saved = obs if obs is not None else (latest or prior)
+        if obs is not None and reason != "draft-refused":
+            state["reported"] = obs
+        if events:
+            state["last_change_at"] = t
+            state.pop("merge_ready_settle", None)
+        if reason == "merge-ready":
+            state["merge_ready_settle"] = args.settle
+        if reason == "baseline":
+            state["last_change_at"] = t
+        shown = "draft" if reason == "draft-refused" else reason
+        if obs is not None and reason in ("terminal", "baseline", "merge-ready", "draft", "draft-refused", "max-runtime"):
+            obs["stack"] = fetch_stack(pr, obs)
+        state["last_wake"] = {"reason": shown, "at": iso(t), "events": events,
+                              "observation": saved, **extra}
+        save_state(state_dir, state)
+        print(wake_line(shown, saved, events, pr.url), flush=True)
+        return 0
+
+    while True:
+        t = now_ts()
+        remaining = args.max_runtime - (t - run_started)
+        if remaining <= 0:
+            return wake("max-runtime", None, [], elapsed_seconds=int(t - run_started))
+        try:
+            raw = fetch(pr, prior)
+        except GhError as exc:
+            state["last_error"] = str(exc)
+            if exc.rate_limited:
+                # Every agent shares one account: wait for the limit to reset, never die of it.
+                time.sleep(max(0.0, min(rate_limit_wait(args.interval), remaining)))
+                continue
+            failures += 1
+            if failures >= MAX_FAILURES:
+                return wake("error", None, [], error=str(exc), failures=failures)
+            delay = min(args.interval * (2 ** (failures - 1)), args.backoff_cap)
+            time.sleep(max(0.0, min(delay, remaining)))
+            continue
+        failures = 0
+        state.pop("last_error", None)
+        cur = latest = carry(prior, raw)
+
+        if prior is None:
+            if cur["is_draft"]:
+                return wake("draft-refused", cur, [event("draft", "the PR is a draft; not watching it", None, cur["url"])],
+                            refused=True)
+            events = [e for e in diff(None, cur) if e["kind"] not in ("head", "base")]
+            return wake("baseline", cur, events)
+
+        events = diff(prior, cur)
+        if cur.get("state") in ("MERGED", "CLOSED"):
+            return wake("terminal", cur, events + [event("terminal", f"PR {cur['state']}", None, cur["url"])])
+        if cur["is_draft"]:
+            return wake("draft", cur, events + [event("draft", "the PR went back to draft", None, cur["url"])])
+        if events:
+            if any(e["kind"] not in COMMENT_KINDS for e in events):
+                return wake(pick_reason(events), cur, events)
+            sig = sorted(e["key"] for e in events)
+            if sig != pending_sig:
+                pending_sig, pending_since = sig, t
+            if t - pending_since >= args.coalesce:
+                return wake(pick_reason(events), cur, events)
+        else:
+            pending_sig, pending_since = None, None
+            quiet = t - float(state.get("last_change_at") or run_started)
+            fired = state.get("merge_ready_settle")
+            if (merge_ready(cur) and quiet >= args.settle
+                    and (fired is None or args.settle > float(fired))):
+                return wake("merge-ready", cur, [], quiet_seconds=int(quiet))
+        # A little jitter keeps many watchers from polling GitHub in step.
+        pause = args.interval * random.uniform(0.9, 1.1)
+        time.sleep(max(0.0, min(pause, args.max_runtime - (now_ts() - run_started))))
+
+
+# --- snapshot ----------------------------------------------------------------
+
+def status_line(reason, url, obs):
+    obs = obs or {}
+    passed, failed, pending = check_counts(obs.get("checks") or {})
+    m = obs.get("merge") or {}
+    if m.get("certain"):
+        merge = "CONFLICTING" if m.get("status") == "DIRTY" else (m.get("status") or "UNKNOWN")
+        if m.get("stale"):
+            merge += " (stale GitHub merge computation)"
+    else:
+        merge = "unproven"
+    return (f"[pr-watcher] {reason} {url} | head {short(obs.get('head'))} | checks {passed} passed, "
+            f"{failed} failed, {pending} pending | {len(obs.get('threads') or {})} open threads | "
+            f"mergeability {merge}")
+
+
+def stack_line(stack):
+    if not stack:
+        return None
+    fmt = lambda prs: ", ".join(f"#{p.get('number')} ({p.get('state')}) {p.get('url')}" for p in prs) or "none"
+    line = f"Stack: parent {fmt(stack.get('parents') or [])}; dependents {fmt(stack.get('dependents') or [])}"
+    if not stack.get("known"):
+        line += " (stack lookup failed; may be incomplete)"
+    return line
+
+
+def report(state, url):
+    wake = state.get("last_wake") or {}
+    reason = wake.get("reason") or "none"
+    obs = wake.get("observation") or state.get("reported")
+    lines = [status_line(reason, url, obs)]
+    if reason == "error":
+        lines.append(f"Error: {wake.get('error') or state.get('last_error') or 'unknown'} "
+                     f"(state as last reported)")
+    if reason == "max-runtime":
+        lines.append(f"Stopped after {wake.get('elapsed_seconds')} s of wall-clock time.")
+    if reason == "merge-ready":
+        lines.append(f"Quiet for {wake.get('quiet_seconds')} s; CLEAN, all checks finished, none failed.")
+    s = stack_line((obs or {}).get("stack"))
+    if s:
+        lines.append(s)
+    events = wake.get("events") or []
+    if events:
+        lines.append("Changes:")
+        for e in events:
+            parts = [f"- {e['kind']}: {e['text']}"]
+            if e.get("author"):
+                parts.append(f"by {e['author']}")
+            if e.get("url"):
+                parts.append(e["url"])
+            lines.append(" ".join(parts))
+    return "\n".join(lines)
+
+
+def cmd_snapshot(args, pr):
+    state_dir = os.path.join(state_root(args), pr.slug())
+    state = load_state(os.path.join(state_dir, "state.json"))
+    if not state or not state.get("last_wake"):
+        print(f"{PROG}: no watch state for {pr.url} in {state_dir}; run watch first", file=sys.stderr)
+        return EXIT_NO_STATE
+    if args.json:
+        wake = state["last_wake"]
+        print(json.dumps({"url": pr.url, "reason": wake.get("reason"), "wake": wake,
+                          "status": status_line(wake.get("reason"), pr.url,
+                                                wake.get("observation") or state.get("reported"))},
+                         sort_keys=True))
+    else:
+        print(report(state, pr.url))
+    if state["last_wake"].get("reason") == "terminal":
+        shutil.rmtree(state_dir, ignore_errors=True)
+    return 0
+
+
+# --- CLI ---------------------------------------------------------------------
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Usage(message)
+
+
+def positive(value):
+    try:
+        f = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value}")
+    if f < 0:
+        raise argparse.ArgumentTypeError(f"must not be negative: {value}")
+    return f
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(USAGE, end="")
+        return 0 if argv else EXIT_USAGE
+    parser = Parser(prog=PROG, add_help=False)
+    sub = parser.add_subparsers(dest="cmd")
+    w = sub.add_parser("watch", add_help=False)
+    w.add_argument("pr")
+    w.add_argument("--interval", type=positive, default=DEFAULT_INTERVAL)
+    w.add_argument("--coalesce", type=positive, default=DEFAULT_COALESCE)
+    w.add_argument("--settle", type=positive, default=DEFAULT_SETTLE)
+    w.add_argument("--max-runtime", type=positive, default=DEFAULT_MAX_RUNTIME)
+    w.add_argument("--backoff-cap", type=positive, default=DEFAULT_BACKOFF_CAP)
+    w.add_argument("--state-root", default=None)
+    s = sub.add_parser("snapshot", add_help=False)
+    s.add_argument("pr")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--state-root", default=None)
+    try:
+        args = parser.parse_args(argv)
+        if args.cmd not in ("watch", "snapshot"):
+            raise Usage(f"unknown command: {argv[0]}")
+        pr = PR(args.pr)
+    except Usage as exc:
+        print(f"{PROG}: {exc}\n\n{USAGE}", file=sys.stderr, end="")
+        return EXIT_USAGE
+    if args.cmd == "watch":
+        return cmd_watch(args, pr)
+    return cmd_snapshot(args, pr)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
