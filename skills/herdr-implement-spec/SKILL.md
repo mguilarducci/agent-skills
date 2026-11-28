@@ -1,7 +1,6 @@
 ---
 name: herdr-implement-spec
 description: "Implement the result of /to-spec and /to-tickets in code, with Herdr subagents."
-disable-model-invocation: true
 license: MIT (derived from mattpocock/skills implement-spec; see LICENSE)
 ---
 

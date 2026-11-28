@@ -27,6 +27,10 @@ _Avoid_: Source branch, parent branch, Base update (the v1 step that rewrote the
 An `hc` template a Herdr subagent is started from: a frontmatter-only Markdown file named `<role>-<harness>`, whose `command` sets the Harness, model, effort and permissions. The role's fixed rules are not in it: they live in `scripts/herdr-subagent/rules/<role>.md` and are sent with the task. A different setup is a different Template.
 _Avoid_: Preset, profile, harness config
 
+**Implementation orchestrator**:
+A Herdr subagent started from an `implementation-orchestrator-<harness>` Template that runs `herdr-implement-spec` for one spec issue, dispatching its own Herdr subagents, and reports the PR to its parent.
+_Avoid_: Coordinator, orchestrator subagent
+
 **Close**:
 Cleaning up a Herdr subagent: kill and remove its terminal, remove its worktree when it is clean, and delete its branch only once merged into `origin/<base>`. Unmerged work is always kept.
 _Avoid_: Cleanup, teardown, kill (that ends only the terminal's program)

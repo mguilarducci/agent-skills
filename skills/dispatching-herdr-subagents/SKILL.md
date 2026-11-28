@@ -17,6 +17,7 @@ EOF
 
 - The branch is created from `origin/<base>`, so push the base first.
 - Pick the agent with `--template implementer-claude|implementer-codex`.
+- For a task that itself dispatches Herdr subagents, such as running `herdr-implement-spec` for a spec issue, use `--template implementation-orchestrator-claude` with the spec issue as the task: `herdr-subagent start --template implementation-orchestrator-claude --branch orchestrate/<n> --issue <n> <<<"Spec issue #<n>"`.
 - Keep the `terminal` from the JSON it prints.
 
 ## Wait
