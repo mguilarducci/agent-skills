@@ -19,6 +19,10 @@ _Avoid_: Agent type, CLI, model
 **Cross-harness**:
 A Herdr subagent whose harness differs from the parent's harness. It is always launched through `hc`.
 
+**Implementation orchestrator**:
+A Herdr subagent started from an `implementation-orchestrator-<harness>` Template that runs `herdr-implement-spec` for one spec issue, dispatching its own Herdr subagents, and reports the PR to its parent.
+_Avoid_: Coordinator, orchestrator subagent
+
 **Base branch**:
 The branch on `origin` a Herdr subagent's worktree is created from; `main` unless another is given. `start` fetches it and branches from `origin/<base>`; local branches are never written.
 _Avoid_: Source branch, parent branch, Base update (the v1 step that rewrote the local base branch; retired)

@@ -63,8 +63,21 @@ herdr-subagent close feat/login   # once the PR is merged
   access on: from inside that sandbox `hc` can't reach its core otherwise,
   and the child needs both `hc send` and `hc label`. A narrower alternative,
   untested: keep network access off and add a Codex rule of your own that
-  allows just the `hc send` and `hc label` prefixes. A missing template
-  exits 4 and creates nothing.
+  allows just the `hc send` and `hc label` prefixes.
+  `implementation-orchestrator-claude` starts an implementation orchestrator:
+  it runs `herdr-implement-spec` for the spec issue the task names, dispatches
+  its own Herdr subagents and reports the PR to its parent. It pre-allows
+  `git`, `gh`, `hc`, `herdr-subagent` and the Skill, Agent, Read, Edit and
+  Write tools, and adds `..` (the other worktrees under `.worktrees/`) as a
+  working directory, so it can `cd` into its Herdr subagents' worktrees. Add
+  your repo's test command to your copy, or it blocks on that prompt:
+
+  ```sh
+  herdr-subagent start --template implementation-orchestrator-claude \
+    --branch orchestrate/84 --issue 84 <<<"Spec issue #84"
+  ```
+
+  A missing template exits 4 and creates nothing.
 - `--parent <t>`: the live hc terminal that gets the reports (default
   `$HC_TERMINAL_ID`). Run it from an hc terminal, under `hc run --bg`, or pass
   `--parent`; without a live parent, `start` exits 4 and creates nothing.

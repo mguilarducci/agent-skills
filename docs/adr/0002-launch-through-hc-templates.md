@@ -10,7 +10,7 @@
 
 ## Consequences
 
-- The script needs a template to exist; it fails with exit 4 when `hc templates` doesn't list it, and never installs one. The repo ships `implementer-claude` and `implementer-codex` to copy or link.
+- The script needs a template to exist; it fails with exit 4 when `hc templates` doesn't list it, and never installs one. The repo ships `implementer-claude`, `implementer-codex` and `implementation-orchestrator-claude` to copy or link.
 - Permissions live in the template's `command`, which the user owns, so the script still never sets permission flags or reads Harness config.
 - Per-launch overrides of model or effort are gone: a different setup is a different template.
 - The fixed rules live once per role in `rules/<role>.md`, not in each template's body: hc has no include for templates, and one body per Harness would drift. A role with no rules file sends the task alone. `rules/` sits outside `templates/` so linking `templates/*.md` into hc never picks up a frontmatter-less file.

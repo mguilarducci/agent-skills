@@ -25,6 +25,14 @@ setup() {
 	[ "$(hc_task_text)" = "$(implementer_text task)" ]
 }
 
+@test "implementation-orchestrator-claude gets the implementation-orchestrator rules followed by the task" {
+	export HC_STUB_TEMPLATES='{"templates":[{"name":"implementation-orchestrator-claude","description":"d","command":"claude","error":null}]}'
+	run --separate-stderr "$SCRIPT" start --template implementation-orchestrator-claude --branch b <<<"Spec issue #84"
+	[ "$status" -eq 0 ]
+	[ "$(hc_template)" = "implementation-orchestrator-claude" ]
+	[ "$(hc_task_text)" = "$(rules_text implementation-orchestrator "Spec issue #84")" ]
+}
+
 @test "a role with no rules file sends only the task" {
 	run --separate-stderr "$SCRIPT" start --template reviewer-claude --branch b <<<"review it"
 	[ "$status" -eq 0 ]
@@ -125,8 +133,9 @@ setup() {
 
 @test "the shipped templates are frontmatter only, and pre-allow hc" {
 	dir="$BATS_TEST_DIRNAME/../templates"
-	[ "$(cd "$dir" && printf '%s\n' *.md)" = "$(printf '%s\n' implementer-claude.md implementer-codex.md)" ]
-	for name in implementer-claude implementer-codex; do
+	shipped=(implementation-orchestrator-claude implementer-claude implementer-codex)
+	[ "$(cd "$dir" && printf '%s\n' *.md)" = "$(printf '%s.md\n' "${shipped[@]}")" ]
+	for name in "${shipped[@]}"; do
 		f="$dir/$name.md"
 		[ "$(sed -n 1p "$f")" = "---" ]
 		grep -qx "name: $name" "$f"
@@ -140,6 +149,15 @@ setup() {
 	[[ "$cmd" == "claude "* ]] || false
 	[[ "$cmd" == *"'Bash(hc send:*)'"* ]] || false
 	[[ "$cmd" == *"'Bash(hc label:*)'"* ]] || false
+	# The orchestrator runs herdr-implement-spec in the background, so it
+	# pre-allows hc and herdr-subagent as a whole, and the tools the skill uses.
+	# --add-dir .. lets it cd into its sibling worktrees under .worktrees/.
+	cmd="$(sed -n 's/^command: //p' "$dir/implementation-orchestrator-claude.md")"
+	[[ "$cmd" == "claude --add-dir .. "* ]] || false
+	for tool in "'Bash(hc:*)'" "'Bash(herdr-subagent:*)'" "'Bash(git:*)'" "'Bash(gh:*)'" \
+		"'Skill'" "'Agent'" "'Read'" "'Edit'" "'Write'"; do
+		[[ "$cmd" == *"$tool"* ]] || false
+	done
 	# Codex has no command-line allow rule: hc needs its socket, which the
 	# workspace-write sandbox blocks without network access.
 	cmd="$(sed -n 's/^command: //p' "$dir/implementer-codex.md")"
@@ -155,6 +173,17 @@ setup() {
 		"write it to a file" "when you are done or stuck" "subagent.pr"; do
 		grep -q "$rule" "$f"
 	done
+}
+
+@test "the shipped implementation-orchestrator rules run herdr-implement-spec and may start agents" {
+	f="$BATS_TEST_DIRNAME/../rules/implementation-orchestrator.md"
+	[ "$(sed -n 1p "$f")" != "---" ]
+	for rule in "herdr-implement-spec" "when you are done or stuck" "subagent.pr" \
+		"git -C" "never \`cd <path> && git"; do
+		grep -q "$rule" "$f"
+	done
+	run ! grep -q "Do not start other agents" "$f"
+	run ! grep -q "only in this worktree" "$f"
 }
 
 @test "the task keeps its trailing newlines after the rules" {
