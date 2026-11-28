@@ -65,7 +65,7 @@ herdr-subagent close feat/login   # once the PR is merged
   untested: keep network access off and add a Codex rule of your own that
   allows just the `hc send` and `hc label` prefixes. `watcher-claude` runs
   Claude Code on Haiku with low effort, allowed only `pr-watch`, `gh pr
-  view`, `gh pr checks`, `hc send` and `hc label`; see pr-watcher below. A
+  view`, `gh pr checks` and `hc send`; see pr-watcher below. A
   missing template exits 4 and creates nothing.
 - `--parent <t>`: the live hc terminal that gets the reports (default
   `$HC_TERMINAL_ID`). Run it from an hc terminal, under `hc run --bg`, or pass

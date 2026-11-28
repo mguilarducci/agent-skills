@@ -34,6 +34,6 @@ A missing signal tells you nothing. Many reviewers announce nothing and just pos
 
 - **No review coming:** report the wake.
 - **A review coming:** re-arm with `pr-watch watch <URL> --settle 900` and send nothing. Another change wakes you sooner anyway.
-- **Woken again by `merge-ready` with the same review still missing:** re-arm once more with `--settle 1800` only if that reviewer has taken that long before on this PR. Otherwise, or after 1800, report the wake and add one line saying which review you could not confirm.
+- **Woken again by `merge-ready` with the same review still missing:** re-arm once more with `--settle 1800` only if that reviewer has taken that long before on this PR. Otherwise, or after 1800, report the wake as SKILL.md step 4 says.
 
 Readiness is a report for the user to decide on, never an approval to merge.

@@ -219,6 +219,13 @@ query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){
       nodes{ id url state submittedAt author{ login } }
       pageInfo{ hasNextPage endCursor } } } } }"""
 
+COMMENTS_QUERY = """
+query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){
+  repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
+    comments(first:100,after:$cursor){
+      nodes{ id url body author{ login } }
+      pageInfo{ hasNextPage endCursor } } } } }"""
+
 MERGE_QUERY = """
 query($owner:String!,$repo:String!,$pr:Int!){
   repository(owner:$owner,name:$repo){
@@ -277,6 +284,15 @@ def fetch_reviews(pr):
             reviews[n["id"]] = {"state": n.get("state"), "author": login(n.get("author")),
                                 "url": n.get("url")}
     return reviews
+
+
+def fetch_comments(pr):
+    comments = {}
+    for c in paginate(pr, COMMENTS_QUERY, "comments", "comments"):
+        if c.get("id") and (c.get("body") or "").strip():
+            comments[c["id"]] = {"author": login(c.get("author")), "url": c.get("url"),
+                                 "edit": body_hash(c.get("body"))}
+    return comments
 
 
 def normalize_checks(rollup, merge_state_trusted_clean, pr=None, head=None, corroborate=True):
@@ -472,7 +488,7 @@ def fetch(pr, prior):
     """One observation of the PR. Raises GhError when an essential read fails."""
     view = run_json(["gh", "pr", "view", pr.url, "--json",
                      "state,isDraft,headRefOid,baseRefName,headRefName,isCrossRepository,url,"
-                     "number,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,comments"],
+                     "number,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"],
                     "gh pr view")
     if not isinstance(view, dict):
         raise GhError("gh pr view returned no PR")
@@ -483,11 +499,6 @@ def fetch(pr, prior):
     base_tip = fetch_base_tip(pr, view.get("baseRefName"))
     merge = mergeability(view, ident, base_tip)
     trusted_clean = merge["certain"] and merge["status"] == "CLEAN"
-    comments = {}
-    for c in view.get("comments") or []:
-        if c.get("id") and (c.get("body") or "").strip():
-            comments[c["id"]] = {"author": login(c.get("author")), "url": c.get("url"),
-                                 "edit": body_hash(c.get("body"))}
     parents = None
     if ident and str(ident.get("headRefOid") or "").lower() == str(head or "").lower():
         nodes = dig(ident, "headRef", "target", "parents", "nodes")
@@ -506,12 +517,13 @@ def fetch(pr, prior):
         "cross_repository": bool(view.get("isCrossRepository")),
         "default_branch": dig(ident_data, "data", "repository", "defaultBranchRef", "name"),
         "base_oid": base_tip,
+        "graphql_base_oid": dig(ident, "baseRef", "target", "oid"),
         "review_decision": view.get("reviewDecision") or None,
         "merge": merge,
         "checks": normalize_checks(view.get("statusCheckRollup"), trusted_clean, pr, head),
         "threads": fetch_threads(pr),
         "reviews": fetch_reviews(pr),
-        "comments": comments,
+        "comments": fetch_comments(pr),
         "awaiting_approval": fetch_awaiting_approval(pr, head),
         "force_push": None,
     }
@@ -526,6 +538,10 @@ def carry(prior, obs):
     """The observation as it will be saved: unproven values keep the last proven ones."""
     obs = json.loads(json.dumps(obs))
     p = prior or {}
+    # A head seen during the watch whose parents could not be read stays pending until they can.
+    if prior is not None and obs.get("head_parents") is None and (
+            p.get("head") != obs.get("head") or p.get("parents_pending") == obs.get("head")):
+        obs["parents_pending"] = obs.get("head")
     obs["proven_merge"] = obs["merge"]["status"] if obs["merge"]["certain"] else p.get("proven_merge")
     if obs["awaiting_approval"] is None:
         obs["awaiting_approval"] = p.get("awaiting_approval") or 0
@@ -546,8 +562,12 @@ def diff(prior, cur):
         how = " (force-push)" if cur.get("force_push") else ""
         events.append(event("head", f"head {short(p.get('head'))} -> {short(cur.get('head'))}{how}",
                             cur.get("head_author"), f"{url}/commits/{cur.get('head')}"))
+    # A head that appeared during the watch is classified once its parents can be read.
+    if head_changed or (prior is not None and p.get("parents_pending") == cur.get("head")):
         parents = cur.get("head_parents") or []
-        base_oids = {str(o).lower() for o in (cur.get("base_oid"), p.get("base_oid")) if valid_oid(o)}
+        base_oids = {str(o).lower() for o in (cur.get("base_oid"), cur.get("graphql_base_oid"),
+                                              p.get("base_oid"), p.get("graphql_base_oid"))
+                     if valid_oid(o)}
         base_parent = next((x for x in parents if x in base_oids), None)
         if len(parents) == 2 and base_parent:
             events.append(event("unrequested-base-merge",
@@ -577,8 +597,8 @@ def diff(prior, cur):
     events.extend(finished)
     checks = cur.get("checks", {})
     if finished and checks and all(c["status"] == "COMPLETED" for c in checks.values()):
-        p_, f_, _ = check_counts(checks)
-        events.append(event("checks-done", f"all {len(checks)} checks finished: {p_} passed, {f_} failed",
+        passed, failed, _ = check_counts(checks)
+        events.append(event("checks-done", f"all {len(checks)} checks finished: {passed} passed, {failed} failed",
                             None, f"{url}/checks"))
     for rid, r in cur.get("reviews", {}).items():
         if rid not in p.get("reviews", {}):
@@ -660,9 +680,11 @@ def pid_alive(pid):
 
 
 def acquire_pidfile(state_dir):
-    """Own the PR's watch: refuse a live owner, take over from a dead one."""
+    """Own the PR's watch: refuse a live owner, take over from a dead one.
+    Returns (pidfile, live owner pid, whether a dead owner was taken over)."""
     os.makedirs(state_dir, exist_ok=True)
     path = os.path.join(state_dir, "watch.pid")
+    took_over = False
     for _ in range(2):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -673,16 +695,17 @@ def acquire_pidfile(state_dir):
             except (OSError, ValueError):
                 pid = 0
             if pid > 0 and pid != os.getpid() and pid_alive(pid):
-                return None, pid
+                return None, pid, False
             try:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+            took_over = True
             continue
         with os.fdopen(fd, "w") as f:
             f.write(f"{os.getpid()}\n")
-        return path, None
-    return None, 0
+        return path, None, took_over
+    return None, 0, False
 
 
 def release_pidfile(path):
@@ -705,7 +728,7 @@ def wake_line(reason, obs, events, url):
 
 def cmd_watch(args, pr):
     state_dir = os.path.join(state_root(args), pr.slug())
-    pidfile, owner = acquire_pidfile(state_dir)
+    pidfile, owner, took_over = acquire_pidfile(state_dir)
     if pidfile is None:
         print(f"{PROG}: another watch (pid {owner}) owns {pr.url}; state in {state_dir}", file=sys.stderr)
         return EXIT_BUSY
@@ -719,7 +742,7 @@ def cmd_watch(args, pr):
     state_path = os.path.join(state_dir, "state.json")
     state = load_state(state_path) or {"version": 1, "url": pr.url}
     try:
-        return watch_loop(args, pr, state_dir, state)
+        return watch_loop(args, pr, state_dir, state, took_over)
     except Exception as exc:  # the detector never dies without a wake line
         state["last_wake"] = {"reason": "error", "at": iso(now_ts()), "events": [],
                               "error": f"{type(exc).__name__}: {exc}"}
@@ -733,10 +756,11 @@ def cmd_watch(args, pr):
         release_pidfile(pidfile)
 
 
-def watch_loop(args, pr, state_dir, state):
+def watch_loop(args, pr, state_dir, state, took_over):
     start = now_ts()
     last = state.get("last_wake") or {}
-    if not state.get("run_started_at") or last.get("reason") in FINAL_REASONS:
+    # A new watcher run: no state yet, the last run ended on a final wake, or its owner died.
+    if not state.get("run_started_at") or last.get("reason") in FINAL_REASONS or took_over:
         state["run_started_at"] = start
         save_state(state_dir, state)
     run_started = float(state["run_started_at"])

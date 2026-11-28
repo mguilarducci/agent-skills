@@ -20,12 +20,12 @@ bats_require_minimum_version 1.5.0
 
 # The gh stub. Every `gh pr view` starts a new poll and bumps the counter in
 # $FX/polls. Each call is classified into a kind (view, merge, threads,
-# reviews, baseref, runs, workflow, job, checkrun, suite, parents, dependents,
-# compare) and answered from
+# reviews, comments, baseref, runs, workflow, job, checkrun, suite, parents,
+# dependents, compare) and answered from
 # $FX/<kind>.<n>.json for the highest n <= the current poll, else
 # $FX/<kind>.json. A matching .exit file sets the exit status (default 0)
 # and a .err file the stderr. A review-thread page after the first is the
-# kind threads-<cursor>. Every call is logged to $FX/calls.
+# kind threads-<cursor>, and of conversation comments comments-<cursor>. Every call is logged to $FX/calls.
 setup_stub() {
 	SANDBOX="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
 	STUBS="$SANDBOX/stubs"
@@ -54,6 +54,12 @@ case "$1 $2" in
 		;;
 	*potentialMergeCommit*) kind=merge ;;
 	*"reviews("*) kind=reviews ;;
+	*"comments("*)
+		kind=comments
+		for a in "$@"; do
+			case "$a" in cursor=*) kind="comments-${a#cursor=}" ;; esac
+		done
+		;;
 	esac
 	;;
 "api "*)
@@ -111,6 +117,7 @@ STUB
 	jq -nc --arg b "$B1" '{object: {sha: $b}}' >"$FX/baseref.json"
 	threads_json 1 '[]' >"$FX/threads.json"
 	reviews_json '[]' >"$FX/reviews.json"
+	comments_json 1 '[]' >"$FX/comments.json"
 	printf '%s' '{"workflow_runs":[]}' >"$FX/runs.json"
 	printf '%s' '[]' >"$FX/parents.json"
 	printf '%s' '[]' >"$FX/dependents.json"
@@ -129,6 +136,19 @@ threads_json() {
 reviews_json() {
 	jq -nc --argjson nodes "$1" '{data: {repository: {pullRequest: {
 		reviews: {nodes: $nodes, pageInfo: {hasNextPage: false, endCursor: null}}}}}}'
+}
+
+# A conversation-comments GraphQL page holding the comments in JSON array
+# $2. $1 is "1" for the last page, or the cursor of the next page.
+comments_json() {
+	jq -nc --arg next "$1" --argjson nodes "$2" '{data: {repository: {pullRequest: {
+		comments: {nodes: $nodes,
+			pageInfo: {hasNextPage: ($next != "1"), endCursor: (if $next == "1" then null else $next end)}}}}}}'
+}
+
+# From poll $1 on, the conversation comments are the JSON array $2.
+set_comments() {
+	comments_json 1 "$2" >"$FX/comments.$1.json"
 }
 
 # One unresolved review thread: id $1, last comment id $2, its time $3 and

@@ -16,11 +16,9 @@ setup() {
 }
 
 @test "the baseline lists feedback and failures that existed before the watch" {
-	fx view 1 '.statusCheckRollup = [{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci/1"}]
-		| .comments = [{"id":"IC_1","author":{"login":"alice"},"body":"please rename","url":"https://github.com/acme/widgets/pull/7#issuecomment-1"}]'
 	fx merge 1 '.data.repository.pullRequest.mergeStateStatus = "UNSTABLE"'
-	fx view 1 '.mergeStateStatus = "UNSTABLE" | .statusCheckRollup = [{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci/1"}]
-		| .comments = [{"id":"IC_1","author":{"login":"alice"},"body":"please rename","url":"https://github.com/acme/widgets/pull/7#issuecomment-1"}]'
+	fx view 1 '.mergeStateStatus = "UNSTABLE" | .statusCheckRollup = [{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci/1"}]'
+	set_comments 1 '[{"id":"IC_1","author":{"login":"alice"},"body":"please rename","url":"https://github.com/acme/widgets/pull/7#issuecomment-1"}]'
 	threads_json 1 "[$(thread T1 C1 2026-01-01T00:00:00Z bob)]" >"$FX/threads.json"
 	watch_pr
 	[ "$status" -eq 0 ]

@@ -169,7 +169,7 @@ check_run() {
 }
 
 @test "a conversation comment wakes with comment, its author and link" {
-	fx view 2 '.comments = [{"id":"IC_2","author":{"login":"cursor[bot]"},"body":"LGTM","url":"https://github.com/acme/widgets/pull/7#issuecomment-2"}]'
+	set_comments 2 '[{"id":"IC_2","author":{"login":"cursor[bot]"},"body":"LGTM","url":"https://github.com/acme/widgets/pull/7#issuecomment-2"}]'
 	watch_pr
 	[[ "$output" == *"reason=comment"* ]] || false
 	report
@@ -177,8 +177,8 @@ check_run() {
 }
 
 @test "comments arriving in a burst are coalesced into one wake" {
-	fx view 2 '.comments = [{"id":"IC_2","author":{"login":"a"},"body":"one","url":"u2"}]'
-	fx view 4 '.comments = [{"id":"IC_2","author":{"login":"a"},"body":"one","url":"u2"},{"id":"IC_3","author":{"login":"b"},"body":"two","url":"u3"}]'
+	set_comments 2 '[{"id":"IC_2","author":{"login":"a"},"body":"one","url":"u2"}]'
+	set_comments 4 '[{"id":"IC_2","author":{"login":"a"},"body":"one","url":"u2"},{"id":"IC_3","author":{"login":"b"},"body":"two","url":"u3"}]'
 	watch_pr --coalesce 0.4
 	[[ "$output" == *"reason=comment"* ]] || false
 	[[ "$output" == *"events=2"* ]] || false
@@ -275,4 +275,27 @@ stuck_check() {
 	watch_pr --max-runtime 0.3
 	[[ "$output" == *"reason=max-runtime"* ]] || false
 	[[ "$output" == *"checks=0/0/1"* ]] || false
+}
+
+@test "a conversation comment on a later page wakes with comment" {
+	comments_json c2 '[{"id":"IC_1","author":{"login":"a"},"body":"one","url":"u1"}]' >"$FX/comments.2.json"
+	comments_json 1 '[{"id":"IC_2","author":{"login":"b"},"body":"two","url":"u2"}]' >"$FX/comments-c2.json"
+	watch_pr
+	[[ "$output" == *"reason=comment"* ]] || false
+	[[ "$output" == *"events=2"* ]] || false
+}
+
+@test "a base merge whose parents could not be read is reported once they can be" {
+	set_head 2 "$H2"
+	printf '1' >"$FX/merge.2.exit"
+	watch_pr
+	[[ "$output" == *"reason=head"* ]] || false
+	printf '0' >"$FX/merge.3.exit"
+	fx merge 3 ".data.repository.pullRequest.headRef.target.parents.nodes = [{\"oid\":\"$H1\"},{\"oid\":\"$B1\"}]
+		| .data.repository.pullRequest.headRefOid = \"$H2\"
+		| .data.repository.pullRequest.potentialMergeCommit.parents.nodes[1].oid = \"$H2\""
+	watch_pr
+	[[ "$output" == *"reason=unrequested-base-merge"* ]] || false
+	report
+	[[ "$output" == *"- unrequested-base-merge: head 2222222 merges base main (bbbbbbb) into the branch"* ]] || false
 }

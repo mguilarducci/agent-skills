@@ -36,7 +36,7 @@ elapsed() {
 }
 
 @test "the runtime clock carries over re-arms and restarts after a final wake" {
-	fx view 2 '.comments = [{"id":"IC_2","author":{"login":"a"},"body":"one","url":"u2"}]'
+	set_comments 2 '[{"id":"IC_2","author":{"login":"a"},"body":"one","url":"u2"}]'
 	watch_pr --max-runtime 1
 	[[ "$output" == *"reason=baseline"* ]] || false
 	sleep 0.6
@@ -54,12 +54,12 @@ elapsed() {
 }
 
 @test "a watch restarted after max-runtime resumes without repeating events or a baseline" {
-	fx view 1 '.comments = [{"id":"IC_1","author":{"login":"a"},"body":"one","url":"u1"}]'
+	set_comments 1 '[{"id":"IC_1","author":{"login":"a"},"body":"one","url":"u1"}]'
 	watch_pr
 	[[ "$output" == *"reason=baseline"* ]] || false
 	watch_pr --max-runtime 0.2
 	[[ "$output" == *"reason=max-runtime"* ]] || false
-	fx view 3 '.comments = [{"id":"IC_1","author":{"login":"a"},"body":"one","url":"u1"},{"id":"IC_2","author":{"login":"b"},"body":"two","url":"u2"}]'
+	set_comments 3 '[{"id":"IC_1","author":{"login":"a"},"body":"one","url":"u1"},{"id":"IC_2","author":{"login":"b"},"body":"two","url":"u2"}]'
 	watch_pr
 	[[ "$output" == *"reason=comment"* ]] || false
 	[[ "$output" == *"events=1"* ]] || false
@@ -173,4 +173,17 @@ elapsed() {
 	grep -q "Copyright (c) 2025 Every" "$BATS_TEST_DIRNAME/../../LICENSE"
 	grep -q "MIT" "$BATS_TEST_DIRNAME/../../LICENSE"
 	grep -q "EveryInc/compound-engineering-plugin" "$PRW"
+}
+
+@test "a watch that takes over from a dead owner starts a fresh runtime clock" {
+	watch_pr
+	sleep 0.7
+	sh -c 'exit 0' &
+	dead=$!
+	wait "$dead"
+	printf '%s\n' "$dead" >"$STATE_DIR/watch.pid"
+	start="$(python3 -c 'import time; print(time.time())')"
+	watch_pr --max-runtime 0.6
+	[[ "$output" == *"reason=max-runtime"* ]] || false
+	python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= 0.6 else 1)' "$(elapsed "$start")"
 }
