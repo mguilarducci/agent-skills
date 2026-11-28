@@ -18,14 +18,19 @@ bats_require_minimum_version 1.5.0
 	M1=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 }
 
-# The gh stub. Every `gh pr view` starts a new poll and bumps the counter in
-# $FX/polls. Each call is classified into a kind (view, merge, threads,
-# reviews, comments, baseref, runs, workflow, job, checkrun, suite, parents,
-# dependents, compare) and answered from
-# $FX/<kind>.<n>.json for the highest n <= the current poll, else
-# $FX/<kind>.json. A matching .exit file sets the exit status (default 0)
-# and a .err file the stderr. A review-thread page after the first is the
-# kind threads-<cursor>, and of conversation comments comments-<cursor>. Every call is logged to $FX/calls.
+# The gh stub. Every combined PR query (GraphQL with potentialMergeCommit)
+# starts a new poll and bumps the counter in $FX/polls. Each call is
+# classified into a kind (pr, threads, reviews, comments, baseref, runs,
+# workflow, job, checkrun, suite, ratelimit, parents, dependents, compare)
+# and answered from $FX/<kind>.<n>.json for the highest n <= the current
+# poll, else $FX/<kind>.json. A matching .exit file sets the exit status
+# (default 0) and a .err file the stderr. The combined PR query is built
+# from the view, merge, threads, reviews and comments fixtures (their first
+# pages), and fails with the first of their .exit/.err files that is set.
+# Later pages are the kinds threads-<cursor>, comments-<cursor> and
+# contexts-<cursor>; when $FX/contexts-k2.json exists, the checks have a
+# second page with cursor k2. Every
+# call is logged to $FX/calls.
 setup_stub() {
 	SANDBOX="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
 	STUBS="$SANDBOX/stubs"
@@ -35,33 +40,30 @@ setup_stub() {
 #!/bin/bash
 printf '%s\n' "$*" >>"$FX/calls"
 kind=unknown
+cursor_kind() {
+	kind="$1"
+	for a in "${@:2}"; do
+		case "$a" in cursor=*) kind="$1-${a#cursor=}" ;; esac
+	done
+}
 case "$1 $2" in
-"pr view")
-	n=$(($(cat "$FX/polls" 2>/dev/null || echo 0) + 1))
-	printf '%s\n' "$n" >"$FX/polls"
-	kind=view
-	;;
 "pr list")
 	case " $* " in *" --head "*) kind=parents ;; *) kind=dependents ;; esac
 	;;
 "api graphql")
 	case "$*" in
-	*reviewThreads*)
-		kind=threads
-		for a in "$@"; do
-			case "$a" in cursor=*) kind="threads-${a#cursor=}" ;; esac
-		done
+	*potentialMergeCommit*)
+		n=$(($(cat "$FX/polls" 2>/dev/null || echo 0) + 1))
+		printf '%s\n' "$n" >"$FX/polls"
+		kind=pr
 		;;
-	*potentialMergeCommit*) kind=merge ;;
-	*"reviews("*) kind=reviews ;;
-	*"comments("*)
-		kind=comments
-		for a in "$@"; do
-			case "$a" in cursor=*) kind="comments-${a#cursor=}" ;; esac
-		done
-		;;
+	*statusCheckRollup*) cursor_kind contexts "$@" ;;
+	*reviewThreads*) cursor_kind threads "$@" ;;
+	*"reviews("*) cursor_kind reviews "$@" ;;
+	*"comments("*) cursor_kind comments "$@" ;;
 	esac
 	;;
+"api rate_limit") kind=ratelimit ;;
 "api "*)
 	case "$*" in
 	*/git/ref/*) kind=baseref ;;
@@ -75,22 +77,49 @@ case "$1 $2" in
 	;;
 esac
 poll=$(cat "$FX/polls" 2>/dev/null || echo 0)
+# pick <kind> <ext>: the fixture file for this poll, if any.
 pick() {
 	local i=$poll
 	while [ "$i" -ge 1 ]; do
-		if [ -e "$FX/$kind.$i.$1" ]; then
-			printf '%s' "$FX/$kind.$i.$1"
+		if [ -e "$FX/$1.$i.$2" ]; then
+			printf '%s' "$FX/$1.$i.$2"
 			return 0
 		fi
 		i=$((i - 1))
 	done
-	if [ -e "$FX/$kind.$1" ]; then printf '%s' "$FX/$kind.$1"; fi
+	if [ -e "$FX/$1.$2" ]; then printf '%s' "$FX/$1.$2"; fi
 }
-f="$(pick json)"
+if [ "$kind" = pr ]; then
+	for k in view merge threads reviews comments; do
+		f="$(pick "$k" exit)"
+		if [ -n "$f" ] && [ "$(cat "$f")" != 0 ]; then
+			e="$(pick "$k" err)"
+			[ -z "$e" ] || cat "$e" >&2
+			exit "$(cat "$f")"
+		fi
+	done
+	jq -nc --slurpfile v "$(pick view json)" --slurpfile m "$(pick merge json)" \
+		--slurpfile t "$(pick threads json)" --slurpfile r "$(pick reviews json)" \
+		--slurpfile c "$(pick comments json)" --argjson more "$([ -e "$FX/contexts-k2.json" ] && echo true || echo false)" '
+		($v[0]) as $view | ($m[0].data.repository) as $repo |
+		{data: {repository: {defaultBranchRef: $repo.defaultBranchRef, pullRequest: (
+			($view | del(.statusCheckRollup, .comments, .mergeable, .mergeStateStatus))
+			+ ($repo.pullRequest | {mergeable, mergeStateStatus, baseRef, headRef, potentialMergeCommit})
+			+ {commits: {nodes: [{commit: {oid: $view.headRefOid, statusCheckRollup: {contexts: {
+				nodes: [($view.statusCheckRollup // [])[] | if .__typename == "CheckRun"
+					then (. + {checkSuite: {workflowRun: (if .workflowName then {workflow: {name: .workflowName}} else null end)}}) | del(.workflowName)
+					else . end],
+				pageInfo: (if $more then {hasNextPage: true, endCursor: "k2"} else {hasNextPage: false, endCursor: null} end)}}}}]},
+			reviewThreads: $t[0].data.repository.pullRequest.reviewThreads,
+			reviews: $r[0].data.repository.pullRequest.reviews,
+			comments: $c[0].data.repository.pullRequest.comments})}}}'
+	exit 0
+fi
+f="$(pick "$kind" json)"
 [ -z "$f" ] || cat "$f"
-f="$(pick err)"
+f="$(pick "$kind" err)"
 [ -z "$f" ] || cat "$f" >&2
-f="$(pick exit)"
+f="$(pick "$kind" exit)"
 if [ -n "$f" ]; then exit "$(cat "$f")"; fi
 exit 0
 STUB
@@ -104,7 +133,7 @@ STUB
 		state: "OPEN", isDraft: false, headRefOid: $h, baseRefName: "main",
 		headRefName: "feat", isCrossRepository: false, url: $url, number: 7,
 		mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "",
-		statusCheckRollup: [], comments: []}' >"$FX/view.json"
+		statusCheckRollup: []}' >"$FX/view.json"
 	jq -nc --arg h "$H1" --arg b "$B1" --arg p "$P0" --arg m "$M1" '{data: {repository: {
 		defaultBranchRef: {name: "main"},
 		pullRequest: {
@@ -122,6 +151,7 @@ STUB
 	printf '%s' '[]' >"$FX/parents.json"
 	printf '%s' '[]' >"$FX/dependents.json"
 	printf '%s' '{"status":"ahead"}' >"$FX/compare.json"
+	printf '%s' '{"resources":{"core":{"remaining":5000,"reset":0},"graphql":{"remaining":5000,"reset":0}}}' >"$FX/ratelimit.json"
 }
 
 # A review-thread GraphQL page holding the threads in JSON array $2. $1 is

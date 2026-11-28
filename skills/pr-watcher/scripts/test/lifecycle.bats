@@ -80,7 +80,7 @@ elapsed() {
 	# Waits of 0.1, 0.15, 0.15 and 0.15 s: doubling, capped.
 	python3 -c 'import sys; sys.exit(0 if 0.5 <= float(sys.argv[1]) < 2 else 1)' "$(elapsed "$start")"
 	run --separate-stderr "$PRW" snapshot "$URL"
-	[[ "$output" == *"Error: gh pr view failed: HTTP 502: Bad Gateway"* ]] || false
+	[[ "$output" == *"Error: PR query failed: HTTP 502: Bad Gateway"* ]] || false
 	[ -f "$STATE_DIR/state.json" ]
 }
 
@@ -186,4 +186,28 @@ elapsed() {
 	watch_pr --max-runtime 0.6
 	[[ "$output" == *"reason=max-runtime"* ]] || false
 	python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= 0.6 else 1)' "$(elapsed "$start")"
+}
+
+@test "a rate-limited gh call waits for the reset instead of counting as a failure" {
+	watch_pr
+	for n in 2 3 4 5 6 7; do printf '1' >"$FX/view.$n.exit"; done
+	printf 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' >"$FX/view.2.err"
+	printf '0' >"$FX/view.8.exit"
+	set_head 8 "$H2"
+	watch_pr --interval 0.01
+	[[ "$output" == *"reason=head"* ]] || false
+	grep -q '^api rate_limit' "$FX/calls"
+}
+
+@test "the wait for a rate-limit reset lasts until the reset" {
+	watch_pr
+	printf '1' >"$FX/view.2.exit"
+	printf 'API rate limit exceeded (HTTP 429)' >"$FX/view.2.err"
+	printf '0' >"$FX/view.3.exit"
+	set_head 3 "$H2"
+	reset="$(python3 -c 'import time; print(int(time.time()) + 2)')"
+	printf '{"resources":{"core":{"remaining":4000,"reset":1},"graphql":{"remaining":0,"reset":%s}}}' "$reset" >"$FX/ratelimit.json"
+	watch_pr --interval 0.01
+	[[ "$output" == *"reason=head"* ]] || false
+	python3 -c 'import sys,time; sys.exit(0 if time.time() >= float(sys.argv[1]) else 1)' "$reset"
 }

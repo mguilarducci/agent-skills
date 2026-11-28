@@ -144,7 +144,10 @@ PR to its parent with `hc send`. It only detects and reports.
 Its change detector, `skills/pr-watcher/scripts/pr-watch` (Python 3.9+, the
 standard library and `gh`), polls GitHub without spending tokens and prints
 one `PR_WATCH_WAKE` line per change worth a wake. `pr-watch --help` is the
-full reference. The watcher's Template allows it by name, so link it onto
+full reference. Each poll (every 120 s by default) costs one GraphQL query and
+one REST call, about 30 of each per watched PR per hour, against the account's
+separate GraphQL and REST limits (5,000 an hour each). A call refused for the
+rate limit makes the watcher wait for the reset instead of failing. The watcher's Template allows it by name, so link it onto
 `PATH`:
 
 ```sh

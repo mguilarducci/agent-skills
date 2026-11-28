@@ -21,6 +21,7 @@ import errno
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -69,7 +70,13 @@ Comment-only changes wait for --coalesce seconds of quiet (default 180);
 merge-ready needs --settle seconds of quiet (default 300); --max-runtime is
 the wall-clock limit of one watcher run (default 28800, 8 hours). A failing
 gh call is retried with backoff up to --backoff-cap seconds (default 600);
-the fifth failure in a row wakes with error.
+the fifth failure in a row wakes with error. A call refused for GitHub's
+rate limit is not a failure: the watch waits for the limit to reset.
+
+Each poll costs one GraphQL query and one REST call (the base branch tip),
+plus extra pages only when a connection has more than 100 items, and one
+REST call for the approval gate on a fork PR. The poll interval has 10%
+jitter.
 
 snapshot prints the report for the last wake. After a terminal wake it also
 removes the PR's state directory.
@@ -83,7 +90,15 @@ Exit codes: 0 a wake line was printed (watch) or a report (snapshot);
 
 
 class GhError(Exception):
-    """An essential gh call failed: counts toward backoff and the error wake."""
+    """An essential gh call failed: counts toward backoff and the error wake, unless GitHub
+    refused it for the rate limit, which is waited out instead."""
+
+    def __init__(self, message, rate_limited=False):
+        super().__init__(message)
+        self.rate_limited = rate_limited
+
+
+RATE_LIMITED = re.compile(r"rate limit|HTTP 429", re.IGNORECASE)
 
 
 class Usage(Exception):
@@ -134,7 +149,9 @@ def run_json(cmd, label):
     """An essential call: a failure or unparsable output raises GhError."""
     r = run(cmd)
     if r.returncode != 0:
-        raise GhError(f"{label} failed: {(r.stderr or '').strip() or 'exit ' + str(r.returncode)}")
+        err = (r.stderr or "").strip()
+        raise GhError(f"{label} failed: {err or 'exit ' + str(r.returncode)}",
+                      rate_limited=bool(RATE_LIMITED.search(err)))
     try:
         return json.loads(r.stdout)
     except (TypeError, ValueError):
@@ -204,51 +221,65 @@ class PR:
 
 # --- fetch -------------------------------------------------------------------
 
-THREADS_QUERY = """
-query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){
-  repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
-    reviewThreads(first:100,after:$cursor){
-      nodes{ id isResolved path line
+# One GraphQL query per poll reads everything but the REST base tip; later pages of a
+# connection are read only when it has them.
+THREAD_FIELDS = """nodes{ id isResolved path line
         comments(last:100){ nodes{ id url createdAt lastEditedAt author{ login } } } }
-      pageInfo{ hasNextPage endCursor } } } } }"""
+      pageInfo{ hasNextPage endCursor }"""
+REVIEW_FIELDS = """nodes{ id url state author{ login } }
+      pageInfo{ hasNextPage endCursor }"""
+COMMENT_FIELDS = """nodes{ id url body author{ login } }
+      pageInfo{ hasNextPage endCursor }"""
+CONTEXT_FIELDS = """nodes{ __typename
+        ... on CheckRun { name status conclusion detailsUrl completedAt databaseId
+          checkSuite { workflowRun { workflow { name } } } }
+        ... on StatusContext { context state targetUrl } }
+      pageInfo{ hasNextPage endCursor }"""
 
-REVIEWS_QUERY = """
-query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){
-  repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
-    reviews(first:100,after:$cursor){
-      nodes{ id url state submittedAt author{ login } }
-      pageInfo{ hasNextPage endCursor } } } } }"""
-
-COMMENTS_QUERY = """
-query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){
-  repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
-    comments(first:100,after:$cursor){
-      nodes{ id url body author{ login } }
-      pageInfo{ hasNextPage endCursor } } } } }"""
-
-MERGE_QUERY = """
-query($owner:String!,$repo:String!,$pr:Int!){
-  repository(owner:$owner,name:$repo){
-    defaultBranchRef{ name }
-    pullRequest(number:$pr){
-      mergeable mergeStateStatus headRefOid baseRefName
-      baseRef { target { oid } }
-      headRef { target { ... on Commit {
-        author { name user { login } }
-        parents(first:2) { nodes { oid } } } } }
-      potentialMergeCommit { oid parents(first:2) { nodes { oid } } }
-  } }
-}"""
+PR_QUERY = f"""
+query($owner:String!,$repo:String!,$pr:Int!){{
+  repository(owner:$owner,name:$repo){{
+    defaultBranchRef{{ name }}
+    pullRequest(number:$pr){{
+      url number state isDraft headRefOid baseRefName headRefName isCrossRepository reviewDecision
+      mergeable mergeStateStatus
+      baseRef {{ target {{ oid }} }}
+      headRef {{ target {{ ... on Commit {{
+        author {{ name user {{ login }} }}
+        parents(first:2) {{ nodes {{ oid }} }} }} }} }}
+      potentialMergeCommit {{ oid parents(first:2) {{ nodes {{ oid }} }} }}
+      commits(last:1){{ nodes{{ commit{{ oid statusCheckRollup{{
+        contexts(first:100){{ {CONTEXT_FIELDS} }} }} }} }} }}
+      reviewThreads(first:100){{ {THREAD_FIELDS} }}
+      reviews(first:100){{ {REVIEW_FIELDS} }}
+      comments(first:100){{ {COMMENT_FIELDS} }}
+  }} }}
+}}"""
 
 
-def paginate(pr, query, connection, label):
-    """Every node of a pull-request connection, across all pages: never trust one first:N read."""
-    out, cursor = [], None
+def page_query(connection, fields):
+    return f"""
+query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){{
+  repository(owner:$owner,name:$repo){{ pullRequest(number:$pr){{
+    {connection}(first:100,after:$cursor){{ {fields} }} }} }} }}"""
+
+
+THREADS_QUERY = page_query("reviewThreads", THREAD_FIELDS)
+REVIEWS_QUERY = page_query("reviews", REVIEW_FIELDS)
+COMMENTS_QUERY = page_query("comments", COMMENT_FIELDS)
+CONTEXTS_QUERY = f"""
+query($owner:String!,$repo:String!,$pr:Int!,$oid:GitObjectID!,$cursor:String){{
+  repository(owner:$owner,name:$repo){{ object(oid:$oid){{ ... on Commit {{ statusCheckRollup{{
+    contexts(first:100,after:$cursor){{ {CONTEXT_FIELDS} }} }} }} }} }} }}"""
+
+
+def rest_of_pages(pr, first, query, path, label, **variables):
+    """Every node of a connection whose first page is `first`, reading the later pages with
+    `query`: never trust one first:N read."""
+    if not isinstance(first, dict):
+        raise GhError(f"{label} missing from the PR query")
+    out, conn = [], first
     while True:
-        data = pr.graphql(query, label, cursor=cursor)
-        conn = dig(data, "data", "repository", "pullRequest", connection)
-        if not isinstance(conn, dict):
-            raise GhError(f"{label} returned no {connection}")
         out.extend(conn.get("nodes") or [])
         info = conn.get("pageInfo") or {}
         if not info.get("hasNextPage"):
@@ -256,11 +287,14 @@ def paginate(pr, query, connection, label):
         cursor = info.get("endCursor")
         if not cursor:
             raise GhError(f"{label} has a next page without a cursor")
+        conn = dig(pr.graphql(query, label, cursor=cursor, **variables), *path)
+        if not isinstance(conn, dict):
+            raise GhError(f"{label} page returned nothing")
 
 
-def fetch_threads(pr):
+def threads_of(nodes):
     threads = {}
-    for n in paginate(pr, THREADS_QUERY, "reviewThreads", "review threads"):
+    for n in nodes:
         if n.get("isResolved") or not n.get("id"):
             continue
         cs = dig(n, "comments", "nodes") or []
@@ -272,27 +306,18 @@ def fetch_threads(pr):
                          max((c.get("lastEditedAt") or c.get("createdAt") or "" for c in cs), default="")],
             "author": login(latest.get("author")),
             "url": latest.get("url") or (cs[0].get("url") if cs else None),
-            "first_url": cs[0].get("url") if cs else None,
         }
     return threads
 
 
-def fetch_reviews(pr):
-    reviews = {}
-    for n in paginate(pr, REVIEWS_QUERY, "reviews", "reviews"):
-        if n.get("id") and n.get("state") != "PENDING":
-            reviews[n["id"]] = {"state": n.get("state"), "author": login(n.get("author")),
-                                "url": n.get("url")}
-    return reviews
+def reviews_of(nodes):
+    return {n["id"]: {"state": n.get("state"), "author": login(n.get("author")), "url": n.get("url")}
+            for n in nodes if n.get("id") and n.get("state") != "PENDING"}
 
 
-def fetch_comments(pr):
-    comments = {}
-    for c in paginate(pr, COMMENTS_QUERY, "comments", "comments"):
-        if c.get("id") and (c.get("body") or "").strip():
-            comments[c["id"]] = {"author": login(c.get("author")), "url": c.get("url"),
-                                 "edit": body_hash(c.get("body"))}
-    return comments
+def comments_of(nodes):
+    return {c["id"]: {"author": login(c.get("author")), "url": c.get("url"), "edit": body_hash(c.get("body"))}
+            for c in nodes if c.get("id") and (c.get("body") or "").strip()}
 
 
 def normalize_checks(rollup, merge_state_trusted_clean, pr=None, head=None, corroborate=True):
@@ -307,7 +332,7 @@ def normalize_checks(rollup, merge_state_trusted_clean, pr=None, head=None, corr
             key, url = name, c.get("targetUrl")
         else:
             name = c.get("name") or "check"
-            wf = c.get("workflowName")
+            wf = dig(c, "checkSuite", "workflowRun", "workflow", "name")
             status = (c.get("status") or "").upper() or "IN_PROGRESS"
             conclusion = (c.get("conclusion") or "").upper() or None
             if corroborate and corroborated_finished(pr, c, head):
@@ -398,21 +423,17 @@ def fetch_base_tip(pr, ref):
     return hits[0] if len(hits) == 1 else None
 
 
-def mergeability(view, ident, base_tip):
+def mergeability(ident, base_tip):
     """Whether GitHub's mergeability is proven against the current base and head.
 
     Trusted only when the REST base tip, the GraphQL base and the test merge's
-    parents agree, and the merge identity was read for the same head and base
-    branch as the PR view.
+    parents agree.
     """
-    head = view.get("headRefOid")
-    mergeable = (ident or {}).get("mergeable")
-    status = (ident or {}).get("mergeStateStatus")
+    head = ident.get("headRefOid")
+    mergeable = ident.get("mergeable")
+    status = ident.get("mergeStateStatus")
     result = {"mergeable": mergeable, "status": status, "certain": False}
-    if not ident or not valid_oid(head) or not valid_oid(base_tip):
-        return result
-    if (str(ident.get("headRefOid") or "").lower() != head.lower()
-            or ident.get("baseRefName") != view.get("baseRefName")):
+    if not valid_oid(head) or not valid_oid(base_tip):
         return result
     graphql_base = dig(ident, "baseRef", "target", "oid")
     if not valid_oid(graphql_base) or graphql_base.lower() != base_tip.lower():
@@ -434,9 +455,10 @@ def mergeability(view, ident, base_tip):
     return result
 
 
-def fetch_awaiting_approval(pr, head):
-    """Workflow runs on this head waiting for maintainer approval (fork-PR gate), or None."""
-    if not valid_oid(head):
+def fetch_awaiting_approval(pr, head, cross_repository):
+    """Workflow runs on this head waiting for maintainer approval, or None when unknown.
+    Only a fork PR can be gated, so a same-repo PR costs no call."""
+    if not cross_repository or not valid_oid(head):
         return 0
     data = pr.api(f"repos/{pr.owner}/{pr.name}/actions/runs?head_sha={head}&per_page=50")
     runs = dig(data, "workflow_runs")
@@ -486,45 +508,50 @@ def fetch_stack(pr, obs):
 
 def fetch(pr, prior):
     """One observation of the PR. Raises GhError when an essential read fails."""
-    view = run_json(["gh", "pr", "view", pr.url, "--json",
-                     "state,isDraft,headRefOid,baseRefName,headRefName,isCrossRepository,url,"
-                     "number,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"],
-                    "gh pr view")
+    data = pr.graphql(PR_QUERY, "PR query")
+    view = dig(data, "data", "repository", "pullRequest")
     if not isinstance(view, dict):
-        raise GhError("gh pr view returned no PR")
+        raise GhError("PR query returned no pull request")
     head = view.get("headRefOid")
-    ident_data = pr.graphql(MERGE_QUERY, "merge identity", essential=False)
-    ident = dig(ident_data, "data", "repository", "pullRequest")
-    ident = ident if isinstance(ident, dict) else None
     base_tip = fetch_base_tip(pr, view.get("baseRefName"))
-    merge = mergeability(view, ident, base_tip)
+    merge = mergeability(view, base_tip)
     trusted_clean = merge["certain"] and merge["status"] == "CLEAN"
-    parents = None
-    if ident and str(ident.get("headRefOid") or "").lower() == str(head or "").lower():
-        nodes = dig(ident, "headRef", "target", "parents", "nodes")
-        if isinstance(nodes, list):
-            parents = [str(dig(n, "oid")).lower() for n in nodes if valid_oid(dig(n, "oid"))]
+    nodes = dig(view, "headRef", "target", "parents", "nodes")
+    parents = ([str(dig(n, "oid")).lower() for n in nodes if valid_oid(dig(n, "oid"))]
+               if isinstance(nodes, list) else None)
+    commit = dig(view, "commits", "nodes", 0, "commit") or {}
+    contexts = []
+    # The rollup of an older commit is never read as this head's checks.
+    if str(commit.get("oid") or "").lower() == str(head or "").lower():
+        contexts = rest_of_pages(pr, dig(commit, "statusCheckRollup", "contexts") or {"nodes": []},
+                                 CONTEXTS_QUERY,
+                                 ("data", "repository", "object", "statusCheckRollup", "contexts"),
+                                 "checks", oid=head)
+    page = ("data", "repository", "pullRequest")
     obs = {
         "url": view.get("url") or pr.url,
         "state": view.get("state"),
         "is_draft": bool(view.get("isDraft")),
         "head": head,
-        "head_author": (login(dig(ident, "headRef", "target", "author", "user"))
-                        or dig(ident, "headRef", "target", "author", "name")) if parents is not None else None,
+        "head_author": (login(dig(view, "headRef", "target", "author", "user"))
+                        or dig(view, "headRef", "target", "author", "name")) if parents is not None else None,
         "head_parents": parents,
         "base_ref": view.get("baseRefName"),
         "head_ref": view.get("headRefName"),
         "cross_repository": bool(view.get("isCrossRepository")),
-        "default_branch": dig(ident_data, "data", "repository", "defaultBranchRef", "name"),
+        "default_branch": dig(data, "data", "repository", "defaultBranchRef", "name"),
         "base_oid": base_tip,
-        "graphql_base_oid": dig(ident, "baseRef", "target", "oid"),
+        "graphql_base_oid": dig(view, "baseRef", "target", "oid"),
         "review_decision": view.get("reviewDecision") or None,
         "merge": merge,
-        "checks": normalize_checks(view.get("statusCheckRollup"), trusted_clean, pr, head),
-        "threads": fetch_threads(pr),
-        "reviews": fetch_reviews(pr),
-        "comments": fetch_comments(pr),
-        "awaiting_approval": fetch_awaiting_approval(pr, head),
+        "checks": normalize_checks(contexts, trusted_clean, pr, head),
+        "threads": threads_of(rest_of_pages(pr, view.get("reviewThreads"), THREADS_QUERY,
+                                            page + ("reviewThreads",), "review threads")),
+        "reviews": reviews_of(rest_of_pages(pr, view.get("reviews"), REVIEWS_QUERY,
+                                            page + ("reviews",), "reviews")),
+        "comments": comments_of(rest_of_pages(pr, view.get("comments"), COMMENTS_QUERY,
+                                              page + ("comments",), "comments")),
+        "awaiting_approval": fetch_awaiting_approval(pr, head, bool(view.get("isCrossRepository"))),
         "force_push": None,
     }
     if prior and prior.get("head") and prior.get("head") != head:
@@ -719,6 +746,16 @@ def release_pidfile(path):
 
 # --- watch -------------------------------------------------------------------
 
+def rate_limit_wait(interval):
+    """Seconds until GitHub's exhausted rate limit resets, read from `gh api rate_limit` (a call
+    that does not count against the limit); at least one interval."""
+    data = try_json(["gh", "api", "rate_limit"])
+    resets = [r.get("reset") for r in (dig(data, "resources") or {}).values()
+              if isinstance(r, dict) and r.get("remaining") == 0 and isinstance(r.get("reset"), (int, float))]
+    wait = max(resets) - now_ts() + 1 if resets else 0
+    return max(interval, wait)
+
+
 def wake_line(reason, obs, events, url):
     obs = obs or {}
     passed, failed, pending = check_counts(obs.get("checks") or {})
@@ -798,8 +835,12 @@ def watch_loop(args, pr, state_dir, state, took_over):
         try:
             raw = fetch(pr, prior)
         except GhError as exc:
-            failures += 1
             state["last_error"] = str(exc)
+            if exc.rate_limited:
+                # Every agent shares one account: wait for the limit to reset, never die of it.
+                time.sleep(max(0.0, min(rate_limit_wait(args.interval), remaining)))
+                continue
+            failures += 1
             if failures >= MAX_FAILURES:
                 return wake("error", None, [], error=str(exc), failures=failures)
             delay = min(args.interval * (2 ** (failures - 1)), args.backoff_cap)
@@ -836,7 +877,9 @@ def watch_loop(args, pr, state_dir, state, took_over):
             if (merge_ready(cur) and quiet >= args.settle
                     and (fired is None or args.settle > float(fired))):
                 return wake("merge-ready", cur, [], quiet_seconds=int(quiet))
-        time.sleep(max(0.0, min(args.interval, args.max_runtime - (now_ts() - run_started))))
+        # A little jitter keeps many watchers from polling GitHub in step.
+        pause = args.interval * random.uniform(0.9, 1.1)
+        time.sleep(max(0.0, min(pause, args.max_runtime - (now_ts() - run_started))))
 
 
 # --- snapshot ----------------------------------------------------------------

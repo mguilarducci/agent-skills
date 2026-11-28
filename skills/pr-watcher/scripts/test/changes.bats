@@ -98,7 +98,8 @@ check_run() {
 	[[ "$output" == *"reason=max-runtime"* ]] || false
 }
 
-@test "CI waiting on a maintainer's approval wakes with approval-gate" {
+@test "CI waiting on maintainer approval of a fork PR wakes with approval-gate" {
+	fx view 2 '.isCrossRepository = true'
 	printf '%s' '{"workflow_runs":[{"status":"action_required","conclusion":null}]}' >"$FX/runs.2.json"
 	watch_pr
 	[[ "$output" == *"reason=approval-gate"* ]] || false
@@ -287,10 +288,9 @@ stuck_check() {
 
 @test "a base merge whose parents could not be read is reported once they can be" {
 	set_head 2 "$H2"
-	printf '1' >"$FX/merge.2.exit"
+	jq -c '.data.repository.pullRequest.headRef = null' "$FX/merge.2.json" >"$FX/m" && mv "$FX/m" "$FX/merge.2.json"
 	watch_pr
 	[[ "$output" == *"reason=head"* ]] || false
-	printf '0' >"$FX/merge.3.exit"
 	fx merge 3 ".data.repository.pullRequest.headRef.target.parents.nodes = [{\"oid\":\"$H1\"},{\"oid\":\"$B1\"}]
 		| .data.repository.pullRequest.headRefOid = \"$H2\"
 		| .data.repository.pullRequest.potentialMergeCommit.parents.nodes[1].oid = \"$H2\""
@@ -298,4 +298,28 @@ stuck_check() {
 	[[ "$output" == *"reason=unrequested-base-merge"* ]] || false
 	report
 	[[ "$output" == *"- unrequested-base-merge: head 2222222 merges base main (bbbbbbb) into the branch"* ]] || false
+}
+
+@test "a poll of a same-repo PR costs one GraphQL query and one REST call" {
+	before="$(cat "$FX/polls")"
+	rm "$FX/calls"
+	watch_pr --max-runtime 0.4
+	[[ "$output" == *"reason=max-runtime"* ]] || false
+	polls=$(($(cat "$FX/polls") - before))
+	[ "$polls" -gt 2 ]
+	[ "$(grep -c '^api graphql' "$FX/calls")" -eq "$polls" ]
+	[ "$(grep -c 'git/ref/heads/main' "$FX/calls")" -eq "$polls" ]
+	# Nothing else: every call is logged with its argv, so count call lines.
+	[ "$(grep -cE '^(api|pr) ' "$FX/calls")" -eq $((2 * polls)) ]
+}
+
+@test "checks past the first page of the rollup are read too" {
+	fx view 2 ".statusCheckRollup = [$(check_run lint COMPLETED '"SUCCESS"')]"
+	jq -nc '{data: {repository: {object: {statusCheckRollup: {contexts: {
+		nodes: [{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci/test"}],
+		pageInfo: {hasNextPage: false, endCursor: null}}}}}}}' >"$FX/contexts-k2.json"
+	fx merge 2 '.data.repository.pullRequest.mergeStateStatus = "UNSTABLE"'
+	watch_pr
+	[[ "$output" == *"reason=checks-done"* ]] || false
+	[[ "$output" == *"checks=1/1/0"* ]] || false
 }
