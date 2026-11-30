@@ -35,10 +35,10 @@ _Avoid_: Preset, profile, harness config
 Cleaning up a Herdr subagent: kill and remove its terminal, remove its worktree when it is clean, and delete its branch only once merged into `origin/<base>`. Unmerged work is always kept.
 _Avoid_: Cleanup, teardown, kill (that ends only the terminal's program)
 
-**Watcher**:
-A Herdr subagent on Haiku, started from the `watcher-claude` Template on branch `watch/pr-<n>` and labelled `pr=<URL>`, that follows one ready PR and reports every change on it to its parent. One per PR. It only detects and reports.
-_Avoid_: Babysitter, PR monitor
+**Watch**:
+One background run of the change detector (`pr-watch watch <URL>`) that the agent following a ready PR starts itself, and re-arms after each wake until a final one. One per PR. It only detects; the agent logs what it saw.
+_Avoid_: Watcher (the retired Herdr subagent that watched on its parent's behalf), babysitter, PR monitor
 
 **Wake**:
-One exit of the change detector (`pr-watch watch`), printed as a `PR_WATCH_WAKE` line with its reason. The watcher turns each wake into one report.
+One exit of the change detector (`pr-watch watch`), printed as a `PR_WATCH_WAKE` line with its reason. The agent that armed the watch turns each wake into one log line.
 _Avoid_: Tick, event (an event is one change listed in a report)

@@ -24,7 +24,7 @@ EOF
 
 `hc wait --children any`: returns on a child's next report, block, error or exit.
 
-When an implementer reports a ready PR, start a watcher on it with the pr-watcher skill, section Start a watcher.
+When an implementer reports a ready PR, or an implementation orchestrator reports its integration PR, watch it yourself with the pr-watcher skill, section Watch a PR. Its wakes reach you from the harness, not from `hc wait`.
 
 ## Inspect and talk
 

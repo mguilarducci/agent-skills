@@ -67,7 +67,7 @@ herdr-subagent close feat/login   # once the PR is merged
   `implementation-orchestrator-claude` starts an implementation orchestrator:
   it runs `herdr-implement-spec` for the spec issue the task names, dispatches
   its own Herdr subagents and reports the PR to its parent. It pre-allows
-  `git`, `gh`, `hc`, `herdr-subagent` and the Skill, Agent, Read, Edit and
+  `git`, `gh`, `hc`, `herdr-subagent`, `pr-watch` and the Skill, Agent, Read, Edit and
   Write tools, and adds `..` (the other worktrees under `.worktrees/`) as a
   working directory, so it can `cd` into its Herdr subagents' worktrees. Add
   your repo's test command to your copy, or it blocks on that prompt:
@@ -77,9 +77,7 @@ herdr-subagent close feat/login   # once the PR is merged
     --branch orchestrate/84 --issue 84 <<<"Spec issue #84"
   ```
 
-  `watcher-claude` runs Claude Code on Haiku with low effort, allowed only
-  `pr-watch`, `gh pr view`, `gh pr checks` and `hc send`; see pr-watcher
-  below. A missing template exits 4 and creates nothing.
+  A missing template exits 4 and creates nothing.
 - `--parent <t>`: the live hc terminal that gets the reports (default
   `$HC_TERMINAL_ID`). Run it from an hc terminal, under `hc run --bg`, or pass
   `--parent`; without a live parent, `start` exits 4 and creates nothing.
@@ -150,9 +148,12 @@ See `herdr-subagent --help` for every flag and the tips for agents.
 
 ## pr-watcher
 
-A skill that follows a ready PR with a **watcher**: a Herdr subagent on Haiku,
-started from the `watcher-claude` Template, that reports every change on the
-PR to its parent with `hc send`. It only detects and reports.
+A skill for following a ready PR until it merges or closes. The agent that
+needs to follow it (the implementation orchestrator, say) watches it itself:
+it runs the change detector in the background and the harness wakes it when
+the detector exits. No Herdr subagent watches on its behalf; see
+`docs/adr/0004-the-coordinator-watches-its-own-prs.md`. It only detects and
+reports.
 
 Its change detector, `skills/pr-watcher/scripts/pr-watch` (Python 3.9+, the
 standard library and `gh`), polls GitHub without spending tokens and prints
@@ -160,7 +161,8 @@ one `PR_WATCH_WAKE` line per change worth a wake. `pr-watch --help` is the
 full reference. Each poll (every 120 s by default) costs one GraphQL query and
 one REST call, about 30 of each per watched PR per hour, against the account's
 separate GraphQL and REST limits (5,000 an hour each). A call refused for the
-rate limit makes the watcher wait for the reset instead of failing. The watcher's Template allows it by name, so link it onto
+rate limit makes the detector wait for the reset instead of failing. The
+`implementation-orchestrator-claude` Template allows it by name, so link it onto
 `PATH`:
 
 ```sh
