@@ -78,29 +78,30 @@ A stack is linear: a ticket stacks on one blocker at most. A blocker's branch re
    - A round: from its worktree, so that `HEAD` is the ticket branch, call the Skill tool with `code-review`, with fixed point `origin/<PR base>` and the ticket and the spec as its spec.
    - The review **passes** when it reports no real issue on Standards or Spec. Optional and style suggestions don't hold it.
    - If it does not pass, write it to a file outside the repo and send its path to the same implementer with `hc send`: fix every issue, rerun the tests, merge the PR base tip in again, and report. Check its fixes in its worktree (`git log`, `git diff`), then run the next round.
-   - When it passes, tell the implementer with `hc send` that the review passed. It runs `gh pr ready` and reports the PR URL again. Only on that second report, start a watcher on the PR: call the Skill tool with `pr-watcher`, section **Start a watcher**.
+   - When it passes, tell the implementer with `hc send` that the review passed. It runs `gh pr ready` and reports the PR URL again. Only on that second report, watch the PR yourself: call the Skill tool with `pr-watcher`, section **Watch a PR**. Never start a Herdr subagent to watch it.
    - If round 5 still does not pass, the ticket goes to the user:
      - close its implementer with `herdr-subagent close <ticket branch>` (an unmerged branch is kept);
+     - if you watch its PR, stop that watch (pr-watcher, **Stop watching**);
      - leave its PR a draft;
      - label its issue `ready-for-human`;
      - report to the user (or to your parent, if you are a subagent) the PR link, the remaining issues and the path of the last findings file.
 
      Tickets blocked by it keep waiting; the rest of the frontier goes on.
 
-6. Follow the watchers with `hc wait --children any`, as the pr-watcher skill says: log every report, and restart or close watchers on final reports. A ticket PR's watcher that reports `draft` is restarted on its implementer's next ready report. A ticket PR's `merge-ready` is the one report where you don't do what that skill says: you don't tell the user it is ready for them to merge, you merge it yourself:
+6. Follow your implementers with `hc wait --children any` and your PRs' wakes as the pr-watcher skill says: log every wake, and re-arm or drop watches on final wakes. A ticket PR that wakes with `draft` is armed again on its implementer's next ready report. A ticket PR's `merge-ready` is the one wake where you don't do what that skill says: you don't tell the user it is ready for them to merge, you merge it yourself:
    - read its base with `gh pr view <PR URL> --json baseRefName`;
    - if the base is `merge-branch/<name>`, run `gh pr merge <PR URL> --merge`, with no other flag (no `--squash`, `--auto` or `--delete-branch`) and no `gh stack` command after it;
-   - if the base is anything else (a stacked PR whose blocker has not merged yet), only log the report; the retarget wakes its watcher, and you merge it on the `merge-ready` that follows;
-   - if `gh pr merge` fails, report its error to the user (or to your parent, if you are a subagent) and keep following the watcher; don't retry and don't fix anything.
+   - if the base is anything else (a stacked PR whose blocker has not merged yet), only log the wake and re-arm; the retarget wakes it, and you merge it on the `merge-ready` that follows;
+   - if `gh pr merge` fails, report its error to the user (or to your parent, if you are a subagent) and re-arm the watch; don't retry and don't fix anything.
 
-   Close nothing right after a merge: the watcher's `terminal` report that follows does the cleanup below.
+   After any of these, re-arm the watch. Close nothing right after a merge: the `terminal` wake that follows does the cleanup below.
 
-   When a ticket PR's watcher reports `terminal` and the PR merged:
+   When a ticket PR wakes with `terminal` and the PR merged:
    - first, if a PR is stacked on it, retarget that PR to `merge-branch/<name>` with `gh pr edit <PR URL> --base merge-branch/<name>`, unless `gh pr view <PR URL> --json baseRefName` shows GitHub already did, and tell its implementer with `hc send` that its PR base is now `merge-branch/<name>`;
-   - then close its watcher and its implementer: `herdr-subagent close watch/pr-<n>` and `herdr-subagent close <ticket branch>`;
+   - then close its implementer: `herdr-subagent close <ticket branch>`;
    - recount the frontier.
 
-   If it reports `terminal` and the PR was closed unmerged, tell the user; the tickets it blocks keep waiting.
+   If it wakes with `terminal` and the PR was closed unmerged, tell the user; the tickets it blocks keep waiting.
 
 7. If this changes the **frontier** of available tickets, kick off more **implementer subagents** to work on the new tickets. This allows for maximum concurrency.
 
@@ -110,8 +111,10 @@ A stack is linear: a ticket stacks on one blocker at most. A blocker's branch re
    - If there is one, rewrite its title and body against the final diff, as in **The PRs and the issues**, with `gh pr edit`, and mark it ready with `gh pr ready`.
    - If there is none, open it ready, with that title and body: `gh pr create --base <default-branch> --head merge-branch/<name>`, without `--draft`.
 
-   Start a watcher on it as in step 5, and follow it until a final report. On its `merge-ready`, tell the user it is ready to merge; never merge it. Report the integration PR, the integration branch and that final report.
+   Then, by who you are:
+   - **A Herdr subagent** (your task came with an `hc from`): do not watch it; your parent does. Do step 10, then report to your parent the integration PR and the integration branch.
+   - **Otherwise:** watch it as in step 5, and follow it until a final wake. On its `merge-ready`, tell the user it is ready to merge; never merge it. Then do step 10 and report the integration PR, the integration branch and that final wake.
 
    If a ticket went to the user, the run cannot finish: leave the integration PR a draft (or unopened, if no ticket PR merged), and report what is pending: each ticket that went to the user with its PR, and each ticket still waiting on it or stacked on it.
 
-10. Clean up all **implementer subagent** and watcher terminals, worktrees and branches with `herdr-subagent close`. It keeps a stacked ticket's branch, since that branch never merges into its blocker's: once its PR is merged, delete it with `git branch -D <ticket branch>`.
+10. Stop every watch still running (pr-watcher, **Stop watching**). Clean up all **implementer subagent** terminals, worktrees and branches with `herdr-subagent close`. It keeps a stacked ticket's branch, since that branch never merges into its blocker's: once its PR is merged, delete it with `git branch -D <ticket branch>`.
