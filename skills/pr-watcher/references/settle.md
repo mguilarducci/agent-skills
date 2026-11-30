@@ -2,7 +2,7 @@
 
 Adapted from `references/settle.md` of ce-babysit-pr (EveryInc/compound-engineering-plugin, MIT).
 
-A `merge-ready` wake means the PR has been quiet for the settle window (300 s by default), is `CLEAN` against the current base, and all its checks finished with none failed. Being quiet does not mean no review is coming: a reviewer can still be working, or not have started yet. Decide that before you report `merge-ready`.
+A `merge-ready` wake means the PR has been quiet for the settle window (300 s by default), is `CLEAN` against the current base, and all its checks finished with none failed. Being quiet does not mean no review is coming: a reviewer can still be working, or not have started yet. Decide that before you log `merge-ready`.
 
 ## Look once, everywhere
 
@@ -32,8 +32,8 @@ A missing signal tells you nothing. Many reviewers announce nothing and just pos
 
 ## What to do
 
-- **No review coming:** report the wake.
-- **A review coming:** re-arm with `pr-watch watch <URL> --settle 900` and send nothing. Another change wakes you sooner anyway.
-- **Woken again by `merge-ready` with the same review still missing:** re-arm once more with `--settle 1800` only if that reviewer has taken that long before on this PR. Otherwise, or after 1800, report the wake as SKILL.md step 4 says.
+- **No review coming:** log the wake.
+- **A review coming:** re-arm with `pr-watch watch <URL> --settle 900`, in the background, and log nothing. Another change wakes you sooner anyway.
+- **Woken again by `merge-ready` with the same review still missing:** re-arm once more with `--settle 1800` only if that reviewer has taken that long before on this PR. Otherwise, or after 1800, log the wake as SKILL.md step 5 says.
 
 Readiness is a report for the user to decide on, never an approval to merge.
