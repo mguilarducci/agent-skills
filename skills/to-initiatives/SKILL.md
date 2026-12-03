@@ -17,17 +17,18 @@ First load the `planning-levels` skill and read its `references/initiative.md`: 
 
 ## 2. Gate: is the map cleared?
 
-The map is cleared when all four hold:
+The map is cleared when all five hold:
 
 - it has no open child ticket (claimed or blocked tickets count as open);
 - **Not yet specified** is empty;
 - the map is open;
-- its Notes have no `Initiatives:` line.
+- its Notes have no `Initiatives:` line;
+- **Decisions so far** names every initiative with its measurable outcome, its boundaries and its place in the order, and **Out of scope** pushes none of these down.
 
 When any condition fails, create nothing and edit nothing. Print the matching message and end:
 
-- Open tickets or a non-empty Not yet specified:
-  `Map not cleared: <map link>. Still open: <each open ticket or Not yet specified item, with its link>. Next: \`/wayfinder #<map>\`.`
+- Open tickets, a non-empty Not yet specified, or a gap in Decisions so far:
+  `Map not cleared: <map link>. Still open: <each open ticket, Not yet specified item, or missing decision, with its link>. Next: \`/wayfinder #<map>\`.`
 - Map closed or `Initiatives:` present:
   `Initiatives already created from <map link>: <links from the Initiatives: line>.`
 
@@ -51,15 +52,17 @@ Iterate on the pilot's changes until they approve. Approval covers the list as s
 After approval, in order:
 
 1. Create the label `level:initiative` if it does not exist.
-2. Create one issue per initiative, in the decided order: the brief as its body, label `level:initiative` only, no parent, no triage label.
-3. Add a native blocking link for each real dependency from the table.
+2. Create one issue per initiative, in the decided order: the brief as its body, label `level:initiative` only, no parent, no triage label. Its `Next:` line still reads `#<this issue>`.
+3. Edit each new issue's body: replace `#<this issue>` with the number GitHub returned. The number exists only after creation.
+4. Add a native blocking link for each real dependency from the table.
 
 ## 5. Update and close the map
 
 Skip this step when the input was a conversation.
 
 1. Add to the map's `## Notes`, below the existing lines: `- Initiatives: #a, #b, #c (in order)`.
-2. Close the map. Its destination, the set of initiatives, is reached.
+2. Comment on the map: `Initiatives created: #a, #b, #c (in order).`
+3. Close the map. Its destination, the set of initiatives, is reached.
 
 ## 6. Handoff
 
