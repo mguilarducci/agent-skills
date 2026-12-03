@@ -42,3 +42,11 @@ _Avoid_: Watcher (the retired Herdr subagent that watched on its parent's behalf
 **Wake**:
 One exit of the change detector (`pr-watch watch`), printed as a `PR_WATCH_WAKE` line with its reason. The agent that armed the watch turns each wake into one log line.
 _Avoid_: Tick, event (an event is one change listed in a report)
+
+**Direction**:
+The level of the root map, based on the Linear Method: the set of initiatives a loose product idea is charted toward. It is not a document.
+_Avoid_: Vision doc, strategy doc
+
+**Map**:
+A wayfinder map: one issue labelled `wayfinder:map`, whose child issues are its decision tickets.
+_Avoid_: Roadmap, plan
