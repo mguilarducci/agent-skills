@@ -50,3 +50,11 @@ _Avoid_: Vision doc, strategy doc
 **Map**:
 A wayfinder map: one issue labelled `wayfinder:map`, whose child issues are its decision tickets.
 _Avoid_: Roadmap, plan
+
+**Initiative**:
+A planning level below the direction, based on the Linear Method: one bet with a measurable outcome. On GitHub, an issue labelled `level:initiative`, with no parent.
+_Avoid_: Epic, theme
+
+**Brief**:
+The body of an initiative, project or issue (level): Why, What, Boundaries, in about 200 words. It says what and why, never how.
+_Avoid_: Spec, PRD
