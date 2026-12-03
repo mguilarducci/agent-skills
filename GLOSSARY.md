@@ -51,6 +51,10 @@ _Avoid_: Vision doc, strategy doc
 A wayfinder map: one issue labelled `wayfinder:map`, whose child issues are its decision tickets.
 _Avoid_: Roadmap, plan
 
+**Chart**:
+To draw a map for the first time: name its Destination, sketch the fog, create the first tickets. The other wayfinder mode is working the map, one ticket per session.
+_Avoid_: Plan, map out
+
 **Initiative**:
 A planning level below the direction, based on the Linear Method: one bet with a measurable outcome. On GitHub, an issue labelled `level:initiative`, with no parent.
 _Avoid_: Epic, theme
