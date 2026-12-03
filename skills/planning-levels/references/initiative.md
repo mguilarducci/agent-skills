@@ -118,10 +118,10 @@ One layer only: the map finds projects, never sub-projects or sub-initiatives. W
 - **PRJ-1.** Break the goal into concrete features, and let those features become projects; expect one early project to split into several. [source](https://linear.app/now/how-we-run-projects-at-linear#let%27s-start-with-the-basics:-what-even-is-a-project)
 - **PRJ-2.** Tie every project directly to a goal. [source](https://linear.app/method/introduction#connect-daily-work-to-larger-goals-with-projects)
 - **PRJ-5.** Scope a project so 1–3 people can finish it in 1–3 weeks; if it cannot be scoped down, split it into stages. [source](https://linear.app/method/scope-projects)
-- **PRJ-7.** Give every project a clear outcome, an obvious definition of done and an end date. Avoid open-ended projects. [source](https://linear.app/docs/projects#faq)
+- **PRJ-7.** Give every project a clear outcome and an obvious definition of done. Avoid open-ended projects. [source](https://linear.app/docs/projects#faq)
 - **PRJ-10.** The project spec records the key product and technical decisions. [source](https://linear.app/now/how-we-run-projects-at-linear#how-do-you-go-from-the-exploratory-phase-to-writing-project-specs)
 
-Note: Linear also says a project is work for several people over more than about two weeks ([source](https://linear.app/now/how-we-run-projects-at-linear#let%27s-start-with-the-basics:-what-even-is-a-project)), which overlaps PRJ-5 without fully agreeing. PRJ-5 is the heuristic here.
+Note: Linear also says a project is work for several people over more than about two weeks ([source](https://linear.app/now/how-we-run-projects-at-linear#let%27s-start-with-the-basics:-what-even-is-a-project)), which overlaps PRJ-5 without fully agreeing. PRJ-5 is the heuristic here. Linear also gives every project an end date (PRJ-7, PRJ-8); here dates are left out of the map and the project brief.
 
 ### Done when
 

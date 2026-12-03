@@ -51,15 +51,17 @@ Iterate on the pilot's changes until they approve. Approval covers the list as s
 After approval, in order:
 
 1. Create the label `level:initiative` if it does not exist.
-2. Create one issue per initiative, in the decided order: the brief as its body, label `level:initiative` only, no parent, no triage label.
-3. Add a native blocking link for each real dependency from the table.
+2. Create one issue per initiative, in the decided order: the brief as its body, label `level:initiative` only, no parent, no triage label. Its `Next:` line still reads `#<this issue>`.
+3. Edit each new issue's body: replace `#<this issue>` with the number GitHub returned. The number exists only after creation.
+4. Add a native blocking link for each real dependency from the table.
 
 ## 5. Update and close the map
 
 Skip this step when the input was a conversation.
 
 1. Add to the map's `## Notes`, below the existing lines: `- Initiatives: #a, #b, #c (in order)`.
-2. Close the map. Its destination, the set of initiatives, is reached.
+2. Comment on the map: `Initiatives created: #a, #b, #c (in order).`
+3. Close the map. Its destination, the set of initiatives, is reached.
 
 ## 6. Handoff
 

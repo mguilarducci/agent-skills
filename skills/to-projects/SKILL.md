@@ -46,14 +46,14 @@ Only a wayfinder session resolves a map ticket or fills a `[MISSING]` slot. The 
 
 Draft one brief per project from the template in `references/project.md`, in the order the input decided. Each slot comes from the input; a slot the input does not answer gets `[MISSING: <what is missing>]`, and the project stays on the list.
 
-Copy each line of the map's **Out of scope** that starts `Pushed down to project level:` or `Pushed down to issue level:` word for word into the `<details>` of the one project that owns its subject. When no project clearly owns it, put it in the closest project as `[MISSING: which project owns "<question>"]`.
+Copy each line of the map's **Out of scope** that starts `Pushed down to project level:` or `Pushed down to issue level:` word for word into the `<details>` of every project it applies to: one project when it is about that project's subject, each project when it applies to all of them. When you cannot tell which projects it applies to, put it in the closest project as `[MISSING: which projects own "<question>"]`.
 
 Show the pilot one table, in order, and ask for approval:
 
 | # | Title | What | Size | Depends on | Missing |
 |---|---|---|---|---|---|
 
-Below the table, list where each pushed-down line went. "Depends on" lists only real dependencies: B cannot start until A exists. A place in the order alone is not a dependency.
+Below the table, list where each pushed-down line went: one project, several, or `[MISSING]`. "Depends on" lists only real dependencies: B cannot start until A exists. A place in the order alone is not a dependency.
 
 Iterate on the pilot's changes until they approve. Approval covers the list as shown, `[MISSING: …]` markers included: they stay in the created issues.
 
@@ -62,15 +62,17 @@ Iterate on the pilot's changes until they approve. Approval covers the list as s
 After approval, in order:
 
 1. Create the label `level:project` if it does not exist.
-2. Create one issue per project, in the decided order, as a native sub-issue of the initiative: the brief as its body, label `level:project` only, no triage label.
-3. Add a native blocking link for each real dependency from the table.
+2. Create one issue per project, in the decided order, as a native sub-issue of the initiative: the brief as its body, label `level:project` only, no triage label. Its `Next:` line still reads `#<this issue>`.
+3. Edit each new issue's body: replace `#<this issue>` with the number GitHub returned. The number exists only after creation.
+4. Add a native blocking link for each real dependency from the table.
 
 ## 5. Update and close the map
 
 Skip this step when the input was a conversation.
 
 1. Add to the map's `## Notes`, below the existing lines: `- Projects: #a, #b (in order)`.
-2. Close the map. Its destination, the set of projects, is reached.
+2. Comment on the map: `Projects created: #a, #b (in order).`
+3. Close the map. Its destination, the set of projects, is reached.
 
 ## 6. Update the initiative brief
 
