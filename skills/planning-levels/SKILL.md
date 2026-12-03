@@ -29,13 +29,35 @@ These lines are how a later session, invoked only with `/wayfinder #<map>`, find
 
 Write the `## Destination` from the template in the level's reference.
 
+## Charting from a brief
+
+`/wayfinder #<n>. Level: <level>. …` names an issue. Read its labels before announcing the level:
+
+- **`wayfinder:map`**: work that map.
+- **`level:<x>`**: it is a brief. Check, in this order:
+  1. `<x>` differs from the invocation's `Level:`: create nothing and announce no level. Print only `#<n> is a level:<x> brief, not <level>. Next: \`/wayfinder #<n>. Level: <x>. Load planning-levels first.\`` and end.
+  2. The brief has a `Map:` line with a link: work that map. Never chart a second map for one brief.
+  3. Otherwise chart a new map for the brief at that level, following the level's reference.
+
+Right after creating the map, edit the brief's header, and nothing else in the brief:
+
+```markdown
+Level: <x>
+Charted by: <unchanged>
+Map: <link to the new map>
+Next: `/wayfinder #<map>`
+```
+
+When charting finds no fog, there is no map: the `Map:` line reads `none (no fog; charted in conversation)`, and the pilot chooses between running the level's successor in this session or in another.
+
 ## Working a map: the map-cleared check
 
-After loading the map, check two things:
+After loading the map, check:
 - the map has no open child tickets (claimed or blocked tickets count as open);
-- **Not yet specified** is empty.
+- **Not yet specified** is empty;
+- when the map's `Parent:` is a brief, the brief has no `[MISSING: …]`.
 
-When both hold, the map is cleared. Do not pick a ticket. Print this message, with the successor named in the level's reference, and end the session:
+When all hold, the map is cleared. Do not pick a ticket. Print this message, with the successor named in the level's reference, and end the session:
 
 ```text
 Map cleared: <map link>. Review *Decisions so far*. Next: `<successor> #<map number>`.
@@ -46,5 +68,5 @@ Map cleared: <map link>. Review *Decisions so far*. Next: `<successor> #<map num
 | Level or topic | Reference | Successor when the map clears |
 |---|---|---|
 | direction | [references/direction.md](references/direction.md) | `/to-initiatives` |
-| initiative | [references/initiative.md](references/initiative.md) (brief only so far) | |
+| initiative | [references/initiative.md](references/initiative.md) | `/to-projects` |
 | prioritization (every level) | `references/prioritization.md` (may not exist yet) | |
