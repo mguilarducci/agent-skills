@@ -59,6 +59,10 @@ _Avoid_: Plan, map out
 A planning level below the direction, based on the Linear Method: one bet with a measurable outcome. On GitHub, an issue labelled `level:initiative`, with no parent.
 _Avoid_: Epic, theme
 
+**Project**:
+A planning level below the initiative, based on the Linear Method: one concrete feature with an outcome and a definition of done, sized for 1–3 people in 1–3 weeks. On GitHub, an issue labelled `level:project`, a native sub-issue of its initiative.
+_Avoid_: Epic, milestone
+
 **Brief**:
 The body of an initiative, project or issue (level): Why, What, Boundaries, in about 200 words. It says what and why, never how.
 _Avoid_: Spec, PRD

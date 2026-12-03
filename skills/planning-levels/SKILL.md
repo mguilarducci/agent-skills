@@ -69,4 +69,5 @@ Map cleared: <map link>. Review *Decisions so far*. Next: `<successor> #<map num
 |---|---|---|
 | direction | [references/direction.md](references/direction.md) | `/to-initiatives` |
 | initiative | [references/initiative.md](references/initiative.md) | `/to-projects` |
+| project | [references/project.md](references/project.md) (brief only so far) | `/to-issues` |
 | prioritization (every level) | `references/prioritization.md` (may not exist yet) | |
