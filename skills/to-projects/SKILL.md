@@ -17,24 +17,25 @@ First load the `planning-levels` skill and read its `references/project.md`: it 
 
 ## 2. Gate: is the map cleared?
 
-The map is cleared when all five hold:
+The map is cleared when all six hold:
 
 - it has no open child ticket (claimed or blocked tickets count as open);
 - **Not yet specified** is empty;
 - the map is open;
 - its Notes have no `Projects:` line;
-- the initiative brief has no `[MISSING: …]`.
+- the initiative brief has no `[MISSING: …]`;
+- **Decisions so far** names every project with its outcome, its definition of done, its boundaries, its place in the order, and its size or split into stages, and **Out of scope** pushes none of these down.
 
-With a conversation as input, only the last condition applies.
+With a conversation as input, only the `[MISSING]` condition applies.
 
 When any condition fails, create nothing and edit nothing, the initiative brief included. Print the matching message and end:
 
-- Open tickets, a non-empty Not yet specified, or a `[MISSING]` in the brief:
-  `Map not cleared: <map link>. Still open: <each open ticket, Not yet specified item, or [MISSING] slot, with its link>. Next: \`/wayfinder #<map>\`.`
+- Open tickets, a non-empty Not yet specified, a `[MISSING]` in the brief, or a gap in Decisions so far:
+  `Map not cleared: <map link>. Still open: <each open ticket, Not yet specified item, [MISSING] slot, or missing decision, with its link>. Next: \`/wayfinder #<map>\`.`
 - Map closed or `Projects:` present:
   `Projects already created from <map link>: <links from the Projects: line>.`
 
-Only a wayfinder session resolves a map ticket or fills a `[MISSING]` slot. The gate still fails when the pilot says the answer is obvious, trivial, or already decided on a closed ticket.
+Only a wayfinder session resolves a map ticket, fills a `[MISSING]` slot, or decides a missing item. The gate still fails when the pilot says the answer is obvious, trivial, or already decided on a closed ticket.
 
 | Rationalization | Reality |
 |---|---|

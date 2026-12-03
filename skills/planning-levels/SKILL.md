@@ -50,12 +50,23 @@ Next: `/wayfinder #<map>`
 
 When charting finds no fog, there is no map: the `Map:` line reads `none (no fog; charted in conversation)`, and the pilot chooses between running the level's successor in this session or in another.
 
+## Where a question goes
+
+Every question that comes up on a map, at charting or in a ticket, goes to exactly one place:
+
+1. **It is about something the level's reference says this map decides, or about how to state or count it** (for example, how an outcome is measured): a ticket, or **Not yet specified**. When the pilot has no answer yet, the ticket stays open and the map does not clear.
+2. **It asks what a word means:** an entry in `GLOSSARY.md` through domain-modeling, in the session that meets it. Then remove the question from the map; it is not a ticket, fog, or an Out of scope line.
+3. **Anything else:** one line in **Out of scope**: `Pushed down to <level> level: <question>`, naming the level that decides it.
+
 ## Working a map: the map-cleared check
 
 After loading the map, check:
 - the map has no open child tickets (claimed or blocked tickets count as open);
 - **Not yet specified** is empty;
-- when the map's `Parent:` is a brief, the brief has no `[MISSING: …]`.
+- when the map's `Parent:` is a brief, the brief has no `[MISSING: …]`;
+- **Decisions so far** holds everything the level reference's Done when lists, and **Out of scope** pushes none of it down.
+
+When the last condition fails, create one `wayfinder:grilling` ticket for each missing item, move any Out of scope line that pushed one down into that ticket, and work the map as usual.
 
 When all hold, the map is cleared. Do not pick a ticket. Print this message, with the successor named in the level's reference, and end the session:
 
