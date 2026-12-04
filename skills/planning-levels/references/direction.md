@@ -23,7 +23,7 @@ Good questions for tickets: "Who is the first user, and what must they be able t
 
 ## What this map pushes down
 
-Questions about technology (stack, architecture, APIs, hosting, data model, libraries), about projects, and about owners or dates belong to lower levels. When one comes up, the pilot or a ticket raises it, so write it as one line in **Out of scope**: `Pushed down to <initiative|project|issue> level: <question>`. Do not make it a ticket.
+Questions about technology (stack, architecture, APIs, hosting, data model, libraries), about projects, and about owners belong to lower levels. When one comes up, the pilot or a ticket raises it, so write it as one line in **Out of scope**: `Pushed down to <initiative|project|issue> level: <question>`. Do not make it a ticket.
 
 When the pilot has already decided something on such a question (for example a stack), record it in Notes, below the four fixed lines, as a constraint for the lower levels. Then push the rest of the question down.
 
