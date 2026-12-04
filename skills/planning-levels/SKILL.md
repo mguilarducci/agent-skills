@@ -56,7 +56,8 @@ Every question that comes up on a map, at charting or in a ticket, goes to exact
 
 1. **It is about something the level's reference says this map decides, or about how to state or count it** (for example, how an outcome is measured): a ticket, or **Not yet specified**. When the pilot has no answer yet, the ticket stays open and the map does not clear.
 2. **It asks what a word means:** an entry in `GLOSSARY.md` through domain-modeling, in the session that meets it. Then remove the question from the map; it is not a ticket, fog, or an Out of scope line.
-3. **Anything else:** one line in **Out of scope**: `Pushed down to <level> level: <question>`, naming the level that decides it.
+3. **It sets a date** (a deadline, a ship date, a target): no planning level sets dates. Record it nowhere on the map and tell the pilot so in one line.
+4. **Anything else:** one line in **Out of scope**: `Pushed down to <level> level: <question>`, naming the level that decides it.
 
 ## Working a map: the map-cleared check
 
@@ -80,5 +81,5 @@ Map cleared: <map link>. Review *Decisions so far*. Next: `<successor> #<map num
 |---|---|---|
 | direction | [references/direction.md](references/direction.md) | `/to-initiatives` |
 | initiative | [references/initiative.md](references/initiative.md) | `/to-projects` |
-| project | [references/project.md](references/project.md) (brief only so far) | `/to-issues` |
+| project | [references/project.md](references/project.md) | `/to-issues` |
 | prioritization (every level) | `references/prioritization.md` (may not exist yet) | |

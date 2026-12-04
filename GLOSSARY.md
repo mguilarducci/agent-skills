@@ -63,6 +63,10 @@ _Avoid_: Epic, theme
 A planning level below the initiative, based on the Linear Method: one concrete feature with an outcome and a definition of done, sized for 1–3 people in 1–3 weeks. On GitHub, an issue labelled `level:project`, a native sub-issue of its initiative.
 _Avoid_: Epic, milestone
 
+**Issue (level)**:
+A planning level below the project: one slice of the project that goes through one grilling session and one spec, like Linear's parent issue. On GitHub, an issue labelled `level:issue`, a native sub-issue of its project; its tickets come from `/to-tickets`. Not every GitHub issue is one: briefs, maps and tickets are GitHub issues too.
+_Avoid_: Task, ticket, issue (alone, when the level is meant)
+
 **Brief**:
 The body of an initiative, project or issue (level): Why, What, Boundaries, in about 200 words. It says what and why, never how.
 _Avoid_: Spec, PRD

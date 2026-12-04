@@ -109,7 +109,7 @@ Size each project for 1–3 people in 1–3 weeks; a project that cannot be scop
 
 ### What this map pushes down
 
-Technology (stack, architecture, APIs, data model, libraries) belongs to the project level (PRJ-10), as do dates and owners. Write each as a line in **Out of scope**: `Pushed down to project level: <question>`. The exception: a technical question that changes how the initiative splits into projects becomes a ticket here. Research tickets on this level look at technical feasibility only for that reason.
+Technology (stack, architecture, APIs, data model, libraries) belongs to the project level (PRJ-10), as do owners. Write each as a line in **Out of scope**: `Pushed down to project level: <question>`. The exception: a technical question that changes how the initiative splits into projects becomes a ticket here. Research tickets on this level look at technical feasibility only for that reason.
 
 One layer only: the map finds projects, never sub-projects or sub-initiatives. When the initiative looks too big for one, say so to the pilot in the chat and let the pilot decide.
 
